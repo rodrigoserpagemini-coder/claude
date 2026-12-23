@@ -41,11 +41,11 @@ export class ParkerProbe {
   // It hangs beside the corridor while the ship is near its record distance.
   update(travel, speed, time) {
     const eta = (this.at - travel) / Math.max(speed, 1);        // seconds to draw level
-    const on = eta < 5.5 && eta > -3.5;
+    const on = eta < 5.5 && eta > -4.5;
     this.group.visible = on;
     if (!on) return;
-    const z = eta > 0 ? lerp(-3.2, -95, clamp01(eta / 5.5) ** 2.4) : lerp(-3.2, 16, smoothstep(0, -3.5, eta));
-    this.group.position.set(5.6, 2.5 + Math.sin(time * 0.7) * 0.12, z);
+    const z = eta > 0 ? lerp(-7, -95, clamp01(eta / 5.5) ** 2.4) : lerp(-7, 16, smoothstep(0, -4.5, eta));
+    this.group.position.set(5.2, 2.4 + Math.sin(time * 0.7) * 0.12, z);
     this.group.rotation.set(0.06 * Math.sin(time * 0.5), -0.12, 0.3 + time * 0.05);
   }
 

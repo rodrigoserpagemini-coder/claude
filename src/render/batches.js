@@ -1,9 +1,9 @@
 import {
-  BufferAttribute, CustomBlending, DoubleSide, DynamicDrawUsage, FrontSide, IcosahedronGeometry,
-  InstancedBufferGeometry, InstancedInterleavedBuffer, InterleavedBufferAttribute, Mesh, OneFactor,
-  OneMinusSrcAlphaFactor, ShaderMaterial,
+  BufferAttribute, DoubleSide, DynamicDrawUsage, FrontSide, IcosahedronGeometry, InstancedBufferGeometry,
+  InstancedInterleavedBuffer, InterleavedBufferAttribute, Mesh, ShaderMaterial,
 } from 'three';
 import { bendGLSL, bendUniform } from '../core/bend.js';
+import { SMOKE } from './blend.js';
 import { rampGLSL, ribbonGLSL, simplexGLSL } from './glsl.js';
 
 // Immediate-mode instancing: gameplay code pushes shapes every frame between
@@ -105,11 +105,16 @@ export class StrandBatch extends Batch {
           vec3 p, n, k; float len;
           curve(iA, iB, iE.xy, t, p, n, k, len);
           float h = iC.y + iC.z * t * 6.2831853 + uTime * iB.w;
-          float wob = sin(t * len * 1.1 + uTime * 2.3 + iB.z * 40.0) * 0.05;
+          // Full circles wobble in whole waves, so their ends always meet.
+          bool closed = iB.y < 0.5 && abs(iA.z) > 6.28;
+          float wob = sin((closed ? t * 18.849556 : t * len * 1.1) + uTime * 2.3 + iB.z * 40.0) * 0.05;
           p += (cos(h) * n + sin(h) * k) * iC.x + n * wob;
           // Far tubes are fattened slightly so they never fall below a pixel.
           float far = 1.0 + max(-p.z - 70.0, 0.0) * 0.006;
-          float r = iC.w * mix(iD.z, iD.w, t) * far * mix(1.0, smoothstep(0.0, 0.5, t), iE.w);
+          // root 1 grows from its base (jets); root 2 also thins at both ends.
+          float taper = iE.w < 0.5 ? 1.0 : iE.w < 1.5 ? smoothstep(0.0, 0.5, t) : smoothstep(0.0, 0.2, t) * smoothstep(1.0, 0.8, t);
+          float r = iC.w * mix(iD.z, iD.w, t) * far * (iE.w > 1.5 ? 0.3 + 0.7 * taper : taper);
+          float cold = iE.w > 1.5 ? 1.0 - taper : 0.0;           // thin ends glow like embers
           // Beams along the flight path slim down beside the camera.
           if (iB.y > 1.5) r *= smoothstep(-2.0, 16.0, length(p - cameraPosition));
           vec3 nn = cos(ang) * n + sin(ang) * k;
@@ -118,7 +123,7 @@ export class StrandBatch extends Batch {
           // Plasma sweeping past the lens cools to ember red instead of
           // blowing the picture out to white.
           float near = smoothstep(1.0, 12.0, length(vV));
-          vS = vec4(t * len, iB.z, iD.x + uHue * 0.5 - 0.34 * (1.0 - near), iD.y * (0.4 + 0.6 * near));
+          vS = vec4(t * len, iB.z, iD.x + uHue * 0.5 - 0.34 * (1.0 - near) - 0.4 * cold, iD.y * (0.4 + 0.6 * near) * (1.0 - 0.9 * cold));
           vTint = vec3(iE.z, 0.0, t);
           gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
         }
@@ -173,8 +178,7 @@ export class GlowBatch extends Batch {
     g.setIndex(idx);
     const uniforms = { ...shared, uBend: bendUniform, uTime: { value: 0 }, uHue: look.uHue, uAccent: look.uAccent };
     super(g, STRAND_LAYOUT, capacity, new ShaderMaterial({
-      uniforms, side: DoubleSide, transparent: true, depthWrite: false,
-      blending: CustomBlending, blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor,
+      uniforms, side: DoubleSide, ...SMOKE,
       vertexShader: /* glsl */ `
         ${bendGLSL}
         ${ribbonGLSL}
@@ -305,8 +309,7 @@ export class SpriteBatch extends Batch {
     g.setIndex([0, 1, 2, 0, 2, 3]);
     const uniforms = { uBend: bendUniform };
     super(g, { iPos: 4, iCol: 4, iKind: 2 }, capacity, new ShaderMaterial({
-      uniforms, transparent: true, depthWrite: false,
-      blending: CustomBlending, blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor,
+      uniforms, ...SMOKE,
       vertexShader: /* glsl */ `
         ${bendGLSL}
         attribute vec4 iPos, iCol; attribute vec2 iKind;   // kind, angle
@@ -356,8 +359,7 @@ export class CurtainBatch extends Batch {
     g.setIndex([0, 1, 2, 0, 2, 3]);
     const uniforms = { uBend: bendUniform, uTime: { value: 0 }, tNoise: { value: noise } };
     super(g, { iHole: 4, iPlace: 4 }, capacity, new ShaderMaterial({
-      uniforms, transparent: true, depthWrite: false, side: DoubleSide,
-      blending: CustomBlending, blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor,
+      uniforms, side: DoubleSide, ...SMOKE,
       vertexShader: /* glsl */ `
         ${bendGLSL}
         attribute vec4 iHole;    // x, y, radius, seed

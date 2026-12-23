@@ -4,149 +4,65 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Mergulho Solar</title>
-<meta name="description" content="Pilote uma sonda pela coroa do Sol, desvie de plasma e chegue mais perto da estrela do que a Parker Solar Probe.">
-<meta name="theme-color" content="#0b0507">
+<meta name="description" content="Pilote a Ícaro-1 pela coroa do Sol: atravesse ejeções, erupções e laços de plasma e chegue mais perto da estrela do que qualquer nave já chegou.">
+<meta name="theme-color" content="#07060a">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23ffb63e'/%3E%3Cpath d='M16 7l7.8 4.5v9L16 25l-7.8-4.5v-9z' fill='%2307060a'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;800;900&family=IBM+Plex+Mono:wght@400;500;600&family=Instrument+Sans:wght@400;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@700;800;900&family=IBM+Plex+Mono:wght@400;500;600&family=Instrument+Sans:wght@400;500;600&display=swap">
 </head>
 <body>
 <!-- app:start -->
-<div id="app">
-  <canvas id="scene" aria-label="Túnel de plasma da coroa solar"></canvas>
+<canvas id="scene" aria-label="Vista da nave mergulhando em direção ao Sol"></canvas>
 
-  <div id="hud" class="hud" hidden>
-    <div class="hud-top">
-      <div class="readout">
-        <span class="label">Distância ao centro do Sol</span>
-        <span class="value xl"><span id="hud-depth">20,00</span><small>R☉</small></span>
-        <span class="zone-name" id="hud-zone">Vento solar</span>
-        <div class="parker" aria-hidden="true">
-          <div class="parker-track"><div class="parker-fill" id="hud-parker-fill"></div></div>
-          <span class="parker-label" id="hud-parker">Parker 9,86 R☉</span>
-        </div>
-      </div>
-      <div class="readout align-end">
-        <span class="label">Pontos</span>
-        <span class="value xl" id="hud-score">0</span>
-        <span class="combo" id="hud-combo">×1</span>
-      </div>
-    </div>
-
-    <div class="hud-mid">
-      <div class="divemap" id="divemap" aria-hidden="true">
-        <div class="divemap-track" id="divemap-track"></div>
-      </div>
-      <div class="toasts" id="toasts" aria-live="polite"></div>
-      <canvas class="radar" id="radar" width="320" height="320" aria-label="Radar dos próximos obstáculos"></canvas>
-    </div>
-
-    <div class="hud-bottom">
-      <div class="readout">
-        <span class="label">Velocidade</span>
-        <span class="value md"><span id="hud-speed">122</span><small>km/s</small></span>
-      </div>
-      <div class="meters">
-        <div class="meter heat">
-          <div class="meter-head">
-            <span class="label">Escudo térmico</span>
-            <span class="value sm" id="hud-shield">540 °C</span>
-          </div>
-          <div class="meter-bar"><div class="meter-fill heat-fill" id="hud-heat"></div></div>
-        </div>
-        <div class="meter energy">
-          <div class="meter-head">
-            <span class="label">Energia <kbd class="hint">Espaço</kbd> impulso <kbd class="hint">E</kbd> escudo</span>
-            <span class="value sm" id="hud-energy">40%</span>
-          </div>
-          <div class="meter-bar"><div class="meter-fill energy-fill" id="hud-energy-bar"></div><div class="meter-mark"></div></div>
-        </div>
-      </div>
-      <div class="readout align-end">
-        <span class="label">Luz solar</span>
-        <span class="value md"><span id="hud-sun">116</span><small>× Terra</small></span>
-      </div>
-    </div>
-
-    <div class="storm" id="storm" hidden>
-      <span class="storm-title">Ejeção de massa coronal</span>
-      <span class="storm-sub" id="storm-sub">Impacto em 3 s · procure a brecha</span>
-    </div>
+<div id="hud" class="hud" hidden>
+  <div class="hud-dist">
+    <p><b id="h-radii">20,00</b><i>R☉</i></p>
+    <strong id="h-zone">Vento solar</strong><span id="h-filter">Luz visível</span>
   </div>
 
-  <div class="touch-controls" id="touch-controls" hidden>
-    <button type="button" id="btn-boost" class="touch-btn boost" aria-label="Impulso (segure)">Impulso</button>
-    <button type="button" id="btn-shieldx" class="touch-btn shield" aria-label="Escudo magnético">Escudo</button>
+  <div class="hud-top">
+    <div class="route" id="h-route"><span id="h-goal"></span></div>
+    <div class="event" id="h-event" role="status" hidden><strong></strong><span></span><i></i></div>
+    <div class="hint" id="h-hint" role="status" hidden></div>
   </div>
 
-  <div class="corner-controls">
-    <button type="button" id="btn-pause" class="ghost" hidden>Pausar</button>
-    <button type="button" id="btn-camera" class="ghost">Cabine</button>
-    <button type="button" id="btn-sound" class="ghost" aria-pressed="true">Som ligado</button>
+  <div class="hud-data">
+    <p><b id="h-data">0</b><i>Gb</i></p>
+    <span id="h-banked">a bordo</span>
+    <span class="combo" id="h-combo" hidden><em></em></span>
+  </div>
+  <div class="hud-buttons">
+    <button id="b-camera" aria-label="Trocar de câmera" title="Câmera (C)"></button>
+    <button id="b-pause" aria-label="Pausar" title="Pausar (Esc)"></button>
   </div>
 
-  <section id="screen-title" class="screen">
-    <div class="screen-inner">
-      <p class="eyebrow">Missão Ícaro-1 · coroa solar</p>
-      <h1 class="title">Mergulho<br>Solar</h1>
-      <p class="lede">Pilote uma sonda pelas quatro camadas da atmosfera do Sol: vento solar, coroa externa, coroa interna e cromosfera. Desvie do plasma, colete criocélulas para resfriar o escudo e chegue mais perto da estrela do que a Parker Solar Probe, que passou a 9,86 raios solares do centro em dezembro de 2024.</p>
-      <div class="actions">
-        <button type="button" id="btn-start" class="primary">Iniciar mergulho</button>
-        <div class="view-pick" role="radiogroup" aria-label="Câmera">
-          <button type="button" class="chip" data-view="chase" role="radio" aria-checked="true">3ª pessoa</button>
-          <button type="button" class="chip" data-view="cockpit" role="radio" aria-checked="false">Cabine</button>
-        </div>
-      </div>
-      <p class="best" id="best-line"></p>
-      <dl class="legend">
-        <div><dt><i class="swatch plasma"></i>Plasma</dt><dd>Arcos, filamentos, plasmoides e espículas aquecem o escudo em 30% e trincam o vidro da cabine.</dd></div>
-        <div><dt><i class="swatch coolant"></i>Criocélula</dt><dd>Resfria o escudo em 22% e aumenta o multiplicador.</dd></div>
-        <div><dt><i class="swatch cell"></i>Célula de energia</dt><dd>+35% de energia. Rasantes também carregam.</dd></div>
-        <div><dt><i class="swatch boost"></i>Impulso</dt><dd>Segure <kbd>Espaço</kbd>: 45% mais rápido e pontos em dobro, mas o escudo esquenta.</dd></div>
-        <div><dt><i class="swatch field"></i>Escudo magnético</dt><dd><kbd>E</kbd> gasta 60% de energia e desvia todo impacto por 3,5 s.</dd></div>
-        <div><dt><i class="swatch storm"></i>Ejeção coronal</dt><dd>Tempestades de plasmoides a cada minuto. Sobreviva para ganhar 3.000.</dd></div>
-      </dl>
-      <p class="keys"><kbd>Mouse</kbd> ou <kbd>arraste o dedo</kbd> ou <kbd>WASD</kbd> para pilotar · <kbd>C</kbd> troca a câmera · <kbd>Esc</kbd> pausa</p>
-      <div class="log" id="log" hidden>
-        <p class="eyebrow">Diário de bordo</p>
-        <ol id="log-list"></ol>
-      </div>
-    </div>
-  </section>
+  <div class="card" id="h-card" hidden><strong></strong><span></span></div>
+  <div class="toasts" id="h-toasts" aria-hidden="true"></div>
 
-  <section id="screen-pause" class="screen" hidden>
-    <div class="screen-inner narrow">
-      <p class="eyebrow">Mergulho em pausa</p>
-      <h2 class="title md">Pausa</h2>
-      <div class="actions">
-        <button type="button" id="btn-resume" class="primary">Continuar</button>
-        <button type="button" id="btn-quit" class="ghost">Abortar missão</button>
-      </div>
+  <div class="gauges">
+    <div class="gauge heat" id="h-heat"><span>Escudo térmico</span><b id="h-temp">320 °C</b><i></i></div>
+    <div class="gauge energy" id="h-energy"><span>Energia</span><b id="h-charge">0</b><i></i></div>
+  </div>
+  <div class="hud-left">
+    <p><b id="h-speed">0</b><i>km/s</i></p>
+    <div class="keys">
+      <span id="k-boost"><i></i><kbd>Espaço</kbd></span>
+      <span id="k-shield"><i></i><kbd>E</kbd></span>
+      <span id="k-pulse" hidden><i></i><kbd>Q</kbd></span>
     </div>
-  </section>
-
-  <section id="screen-over" class="screen" hidden>
-    <div class="screen-inner wide">
-      <p class="eyebrow" id="over-eyebrow">Telemetria final</p>
-      <h2 class="title md" id="over-title">Escudo térmico rompido</h2>
-      <p class="lede" id="over-verdict"></p>
-      <dl class="stats">
-        <div><dt>Menor distância</dt><dd id="st-depth">—</dd></div>
-        <div><dt>Pontos</dt><dd id="st-score">—</dd></div>
-        <div><dt>Região alcançada</dt><dd id="st-zone">—</dd></div>
-        <div><dt>Velocidade máxima</dt><dd id="st-speed">—</dd></div>
-        <div><dt>Tempo de mergulho</dt><dd id="st-time">—</dd></div>
-        <div><dt>Criocélulas</dt><dd id="st-cells">—</dd></div>
-        <div><dt>Rasantes</dt><dd id="st-grazes">—</dd></div>
-        <div><dt>Tempestades</dt><dd id="st-storms">—</dd></div>
-      </dl>
-      <div class="actions">
-        <button type="button" id="btn-retry" class="primary">Mergulhar de novo</button>
-        <button type="button" id="btn-menu" class="ghost">Menu</button>
-      </div>
-    </div>
-  </section>
+  </div>
+  <canvas id="h-radar" class="radar" aria-label="Radar dos obstáculos à frente"></canvas>
+  <div id="touch" class="touch" hidden>
+    <button id="t-pulse" aria-label="Pulso magnético" hidden><i></i></button>
+    <button id="t-shield" aria-label="Escudo magnético"><i></i></button>
+    <button id="t-boost" aria-label="Acelerar"><i></i></button>
+  </div>
 </div>
+
+<main id="menus" class="menus" hidden></main>
+<div id="fade" class="fade" aria-hidden="true"></div>
+<div id="loading" class="loading" role="status"><i></i><p>Aquecendo o Sol…</p></div>
 <!-- app:end -->
 <script type="module" src="/src/main.js"></script>
 </body>

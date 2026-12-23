@@ -1,6 +1,7 @@
 import {
-  AdditiveBlending, BufferAttribute, BufferGeometry, DoubleSide, InstancedBufferAttribute, Mesh, Points, ShaderMaterial, Vector3,
+  BufferAttribute, BufferGeometry, DoubleSide, InstancedBufferAttribute, Mesh, Points, ShaderMaterial, Vector3,
 } from 'three';
+import { LIGHT } from '../render/blend.js';
 import { bendGLSL, bendUniform } from '../core/bend.js';
 import { damp, rand } from '../core/math.js';
 import { ribbonGLSL } from '../render/glsl.js';
@@ -47,7 +48,7 @@ export class Arcades {
     const SPAN = 340;
     this.wrap = SPAN * 16;
     const mat = new ShaderMaterial({
-      uniforms: this.uniforms, transparent: true, depthWrite: false, blending: AdditiveBlending, side: DoubleSide,
+      uniforms: this.uniforms, ...LIGHT, side: DoubleSide,
       vertexShader: /* glsl */ `
         ${bendGLSL}
         ${ribbonGLSL}
@@ -83,8 +84,8 @@ export class Arcades {
           float feet = smoothstep(1.0, 0.72, leg);
           float far = smoothstep(-300.0, -170.0, z0) * smoothstep(34.0, 6.0, z0);
           float shown = step(iThread.w, uAmount);
-          float near = smoothstep(5.0, 16.0, length(p - cameraPosition));
-          vInfo = vec3((0.32 + 1.9 * rain) * iThread.z * dim * feet * far * near * shown, position.y, 0.35 + 0.65 * rain);
+          float near = smoothstep(8.0, 46.0, length(p - cameraPosition));
+          vInfo = vec3((0.3 + 1.1 * rain) * iThread.z * dim * feet * far * near * shown, position.y, 0.35 + 0.65 * rain);
           if (shown < 0.5) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         }
       `,
@@ -105,14 +106,14 @@ export class Arcades {
 
   setDensity(f) { this.mesh.geometry.instanceCount = Math.round(this.arches * this.strands); this.density = f; }
 
-  update(dt, time, travel, atmos) {
+  update(dt, time, travel, atmos, quiet) {
     const u = this.uniforms, s = ARCADES[atmos.zone];
     u.uTravel.value = travel % this.wrap;
     u.uTime.value = time;
     u.uAmount.value = damp(u.uAmount.value, s.amount * (this.density ?? 1), 1.2, dt);
     u.uScale.value = damp(u.uScale.value, s.scale, 1, dt);
     u.uDrop.value = damp(u.uDrop.value, s.drop, 1, dt);
-    u.uGain.value = atmos.arcadeGain;
+    u.uGain.value = atmos.arcadeGain * (1 - 0.35 * quiet);
     u.uA.value = atmos.arcadeA; u.uB.value = atmos.arcadeB;
   }
 }
@@ -139,7 +140,7 @@ export class SpiculeField {
       uA: { value: null }, uB: { value: null },
     };
     const mat = new ShaderMaterial({
-      uniforms: this.uniforms, transparent: true, depthWrite: false, blending: AdditiveBlending, side: DoubleSide,
+      uniforms: this.uniforms, ...LIGHT, side: DoubleSide,
       vertexShader: /* glsl */ `
         ${ribbonGLSL}
         attribute vec4 iJet;    // latitude, slot, height, seed
@@ -225,7 +226,7 @@ export class Streaks {
     const SPAN = 240;
     this.wrap = SPAN * 20;
     const mat = new ShaderMaterial({
-      uniforms: this.uniforms, transparent: true, depthWrite: false, blending: AdditiveBlending, side: DoubleSide,
+      uniforms: this.uniforms, ...LIGHT, side: DoubleSide,
       vertexShader: /* glsl */ `
         ${bendGLSL}
         ${ribbonGLSL}
@@ -289,13 +290,13 @@ export class Stars {
     geo.setAttribute('aInfo', new BufferAttribute(info, 2));
     this.uniforms = { uPx: { value: 1 }, uGain: { value: 1 }, uSunDir: { value: new Vector3(0, 0, -1) }, uTheta: { value: 0.1 } };
     this.points = new Points(geo, new ShaderMaterial({
-      uniforms: this.uniforms, transparent: true, depthWrite: false, blending: AdditiveBlending,
+      uniforms: this.uniforms, ...LIGHT,
       vertexShader: /* glsl */ `
         attribute vec2 aInfo; uniform float uPx, uGain, uTheta; uniform vec3 uSunDir;
         varying vec3 vC;
         void main() {
           gl_Position = projectionMatrix * viewMatrix * vec4(position + cameraPosition, 1.0);
-          gl_PointSize = uPx * (4.0 + aInfo.x * 2.0);
+          gl_PointSize = uPx * (4.5 + aInfo.x * 1.8);
           // Hidden by the Sun's disc and drowned out in the glare around it.
           float up = acos(clamp(dot(normalize(position), uSunDir), -1.0, 1.0)) - uTheta;
           float dark = smoothstep(0.02, 0.35 + uTheta * 0.4, up);
@@ -307,7 +308,7 @@ export class Stars {
         varying vec3 vC;
         void main() {
           vec2 d = gl_PointCoord - 0.5;
-          gl_FragColor = vec4(vC * exp(-dot(d, d) * 26.0) * 1.7, 1.0);
+          gl_FragColor = vec4(vC * max(exp(-dot(d, d) * 20.0) - 0.007, 0.0) * 1.6, 1.0);
         }
       `,
     }));

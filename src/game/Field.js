@@ -35,15 +35,15 @@ export class FieldRenderer {
   end() { for (const b of this.all) b.end(); }
 
   // A bundle of plasma threads twisted around a hot core, plus its glow.
-  bundle(type, a0, a1, a2, a3, z, k, { seed = 0, len = 8, size = 1, r0 = 1, r1 = 1, e0 = 0.03, e1 = 0.03, hue = 0, gain = 1, spin = 0.9 } = {}) {
+  bundle(type, a0, a1, a2, a3, z, k, { seed = 0, len = 8, size = 1, r0 = 1, r1 = 1, e0 = 0.03, e1 = 0.03, hue = 0, gain = 1, spin = 0.9, root = 0 } = {}) {
     const g = gainAt(k) * gain;
     if (g <= 0.01) return;
-    this.strands.push(type, a0, a1, a2, a3, z, { seed, r: 0.115 * size, hue: 0.72 + hue, gain: 1.9 * g, r0, r1 });
+    this.strands.push(type, a0, a1, a2, a3, z, { seed, r: 0.115 * size, hue: 0.72 + hue, gain: 1.9 * g, r0, r1, root });
     const turns = Math.max(1, Math.round(len / 3.4));
     for (let i = 0; i < this.threads; i++) {
       this.strands.push(type, a0, a1, a2, a3, z, {
         seed: seed + i * 0.17, helix: 0.21 * size, phase: (i / this.threads) * TAU, turns, spin,
-        r: (i % 2 ? 0.05 : 0.07) * size, hue: 0.46 + hue + (i % 2) * 0.08, gain: 1.35 * g, r0, r1,
+        r: (i % 2 ? 0.05 : 0.07) * size, hue: 0.46 + hue + (i % 2) * 0.08, gain: 1.35 * g, r0, r1, root,
       });
     }
     this.glow.push(type, a0, a1, a2, a3, z, { width: 1.35 * size, hue: 0.4 + hue, gain: 0.85 * g, dark: 0.75 * clamp01(g), e0, e1 });
@@ -115,7 +115,7 @@ export class Field {
     return {
       kind: 'filament', at, lethal: true, name: 'filamento',
       dist: (x, y) => distToSegment(x, y, ax, ay, bx, by) - TUBE,
-      draw(b, z, k) { b.bundle(1, ax, ay, bx, by, z, k, { seed: this.seed, len: half * 2, e0: 0.14, e1: 0.14 }); },
+      draw(b, z, k) { b.bundle(1, ax, ay, bx, by, z, k, { seed: this.seed, len: half * 2, e0: 0.2, e1: 0.2, root: 2 }); },
       radar(c, X, Y) { c.beginPath(); c.moveTo(X(ax), Y(ay)); c.lineTo(X(bx), Y(by)); c.stroke(); },
     };
   }

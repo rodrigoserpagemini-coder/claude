@@ -1,8 +1,10 @@
 import {
-  AdditiveBlending, BufferAttribute, BufferGeometry, CanvasTexture, Color, CylinderGeometry, DoubleSide,
+  BufferAttribute, BufferGeometry, CanvasTexture, Color, CylinderGeometry, DoubleSide,
   ExtrudeGeometry, Group, IcosahedronGeometry, LatheGeometry, Mesh, MeshPhysicalMaterial, MeshStandardMaterial,
   ShaderMaterial, Shape, SphereGeometry, SRGBColorSpace, TorusGeometry, Vector2, Vector3,
 } from 'three';
+import { LIGHT } from '../render/blend.js';
+import { ribbonGLSL } from '../render/glsl.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Rng, TAU, clamp, damp, lerp } from '../core/math.js';
 
@@ -72,7 +74,7 @@ const COOL = new Color('#ff5a1f'), HOT = new Color('#fff1c9'), EMBER = new Color
 // hull with a gold visor canopy, swept radiator wings, twin ion engines, the
 // FIELDS antennas and a magnetometer boom.
 export class Ship {
-  constructor(scene, noise) {
+  constructor(scene, noise, shared) {
     this.group = new Group();
     this.model = new Group();
     this.group.add(this.model);
@@ -158,7 +160,7 @@ export class Ship {
     const pu = plate.getAttribute('uv'), pp = plate.getAttribute('position');
     for (let i = 0; i < pu.count; i++) pu.setXY(i, pp.getX(i) / 1.5 + 0.5, pp.getY(i) / 1.5 + 0.5);
     add(move(plate, 0, 0, -1.2), m.shield);
-    const rim = new TorusGeometry(0.735, 0.024, 6, 6);
+    const rim = new TorusGeometry(0.735, 0.034, 8, 6);
     rim.rotateZ(Math.PI / 2);
     this.rim = add(move(rim, 0, 0, -1.2), m.rim);
     const struts = [];
@@ -230,7 +232,7 @@ export class Ship {
     this.buildPlumes(noise);
     this.buildShock(noise);
     this.buildBubble();
-    this.buildTrails();
+    this.buildTrails(shared);
     scene.add(this.group);
     scene.add(this.trails);
   }
@@ -269,7 +271,7 @@ export class Ship {
   buildPlumes(noise) {
     this.plumeU = { uTime: { value: 0 }, uPower: { value: 0.4 }, uBoost: { value: 0 }, tNoise: { value: noise } };
     const mat = new ShaderMaterial({
-      uniforms: this.plumeU, transparent: true, depthWrite: false, blending: AdditiveBlending, side: DoubleSide,
+      uniforms: this.plumeU, ...LIGHT, side: DoubleSide,
       vertexShader: /* glsl */ `
         uniform float uPower, uBoost, uTime;
         varying vec2 vUv; varying vec3 vN, vV;
@@ -322,7 +324,7 @@ export class Ship {
     const g = new LatheGeometry(pts, 40);
     g.rotateX(Math.PI / 2);
     this.shock = new Mesh(g, new ShaderMaterial({
-      uniforms: this.shockU, transparent: true, depthWrite: false, blending: AdditiveBlending, side: DoubleSide,
+      uniforms: this.shockU, ...LIGHT, side: DoubleSide,
       vertexShader: /* glsl */ `
         varying vec2 vUv; varying vec3 vN, vV;
         void main() {
@@ -352,7 +354,7 @@ export class Ship {
   buildBubble() {
     this.bubbleU = { uTime: { value: 0 }, uAlpha: { value: 0 }, uHit: { value: 0 } };
     this.bubble = new Mesh(new IcosahedronGeometry(1.62, 5), new ShaderMaterial({
-      uniforms: this.bubbleU, transparent: true, depthWrite: false, blending: AdditiveBlending,
+      uniforms: this.bubbleU, ...LIGHT,
       vertexShader: /* glsl */ `
         varying vec3 vN, vV, vP;
         void main() {
@@ -377,7 +379,7 @@ export class Ship {
           float rim = pow(1.0 - abs(dot(normalize(vN), normalize(vV))), 2.4);
           float grid = lattice(vec2(atan(vP.x, vP.z) * 3.6, asin(clamp(vP.y, -1.0, 1.0)) * 4.2) * 1.4);
           float wave = 0.5 + 0.5 * sin(vP.z * 9.0 + uTime * 7.0);
-          vec3 c = vec3(0.16, 0.72, 1.0) * (rim * 1.5 + grid * (0.10 + 0.35 * wave * rim + 0.7 * uHit));
+          vec3 c = vec3(0.16, 0.72, 1.0) * (rim * 0.95 + grid * (0.045 + 0.3 * wave * rim + 0.8 * uHit));
           gl_FragColor = vec4(c * uAlpha, 1.0);
         }
       `,
@@ -388,31 +390,45 @@ export class Ship {
   }
 
   // Wing-tip ribbons that remember where the ship has just been.
-  buildTrails() {
+  buildTrails(shared) {
     const N = (this.trailN = 26);
     this.history = [];
     const g = new BufferGeometry();
     this.trailPos = new Float32Array(2 * N * 2 * 3);
-    const col = new Float32Array(2 * N * 2), idx = [];
+    this.trailNext = new Float32Array(2 * N * 2 * 3);
+    const info = new Float32Array(2 * N * 2 * 2), idx = [];           // fade, side
     for (let s = 0; s < 2; s++) for (let i = 0; i < N; i++) {
-      const o = (s * N + i) * 2;
-      col[o] = col[o + 1] = (1 - i / (N - 1)) ** 1.6;
+      const o = (s * N + i) * 2, f = (1 - i / (N - 1)) ** 1.6;
+      info.set([f, -1, f, 1], o * 2);
       if (i < N - 1) idx.push(o, o + 1, o + 2, o + 1, o + 3, o + 2);
     }
     g.setAttribute('position', new BufferAttribute(this.trailPos, 3).setUsage(35048));
-    g.setAttribute('aFade', new BufferAttribute(col, 1));
+    g.setAttribute('aNext', new BufferAttribute(this.trailNext, 3).setUsage(35048));
+    g.setAttribute('aInfo', new BufferAttribute(info, 2));
     g.setIndex(idx);
-    this.trailU = { uColor: { value: new Color(this.livery.trail) }, uGain: { value: 1 } };
+    this.trailU = { uPxWorld: shared.uPxWorld, uMinPx: shared.uMinPx, uColor: { value: new Color(this.livery.trail) } };
     this.trails = new Mesh(g, new ShaderMaterial({
-      uniforms: this.trailU, transparent: true, depthWrite: false, blending: AdditiveBlending, side: DoubleSide,
-      vertexShader: 'attribute float aFade; varying float vF; void main() { vec4 mv = viewMatrix * vec4(position, 1.0); vF = aFade * smoothstep(0.8, 3.5, -mv.z); gl_Position = projectionMatrix * mv; }',
-      fragmentShader: 'uniform vec3 uColor; uniform float uGain; varying float vF; void main() { gl_FragColor = vec4(uColor * vF * uGain, 1.0); }',
+      uniforms: this.trailU, ...LIGHT, side: DoubleSide,
+      vertexShader: /* glsl */ `
+        ${ribbonGLSL}
+        attribute vec3 aNext; attribute vec2 aInfo;
+        varying vec2 vF;
+        void main() {
+          float dim;
+          gl_Position = ribbonPoint(position, aNext, aInfo.y, 0.034, dim);
+          vF = vec2(aInfo.x * dim * smoothstep(0.8, 3.5, gl_Position.w), aInfo.y);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uColor; varying vec2 vF;
+        void main() { float e = 1.0 - vF.y * vF.y; gl_FragColor = vec4(uColor * vF.x * e * e, 1.0); }
+      `,
     }));
     this.trails.frustumCulled = false;
     this.trails.renderOrder = 1039;
   }
 
-  // s: { body, time, heat, speed, boost, shield, blink, show, step }, where
+  // s: { body, time, heat, speed, boost, shield, blink, show, step, parked }, where
   // body is { x, y, vx, vy } in the corridor's cross-section.
   update(dt, s) {
     this.x = s.body.x; this.y = s.body.y;
@@ -443,9 +459,10 @@ export class Ship {
 
     // Blink while recovering from a hit; the model hides in the cockpit view.
     const on = this.visible && s.show;
-    this.model.visible = on && (!s.blink || Math.sin(s.time * 40) > -0.25);
+    this.model.visible = on && (!s.blink || Math.sin(s.time * 34) > -0.6);
     this.bubble.visible = on && this.bubbleU.uAlpha.value > 0.01;
-    this.updateTrails(s.step ?? 0.8, on);
+    for (const p of this.plumes) p.visible = !s.parked;
+    this.updateTrails(s.step ?? 0.8, on && !s.parked);
   }
 
   updateTrails(step, on) {
@@ -464,14 +481,16 @@ export class Ship {
       const f = clamp((z - a[4]) / Math.max(b[4] - a[4], 1e-3), 0, 1);
       const x = lerp(a[0], b[0], f), y = lerp(a[1], b[1], f), cc = lerp(a[2], b[2], f), sn = lerp(a[3], b[3], f);
       for (let s = 0; s < 2; s++) {
-        const side = s ? 1 : -1, o = (s * N + i) * 6, w = 0.018 * (1 - i / N);
+        const side = s ? 1 : -1, o = (s * N + i) * 6, P = this.trailPos, Q = this.trailNext;
         const wx = side * 1.17, wy = 0.095;
-        const bx = x + wx * cc - wy * sn, by = y + wx * sn + wy * cc;
-        this.trailPos[o] = bx; this.trailPos[o + 1] = by - w; this.trailPos[o + 2] = 0.72 + z;
-        this.trailPos[o + 3] = bx; this.trailPos[o + 4] = by + w; this.trailPos[o + 5] = 0.72 + z;
+        P[o] = P[o + 3] = x + wx * cc - wy * sn; P[o + 1] = P[o + 4] = y + wx * sn + wy * cc; P[o + 2] = P[o + 5] = 0.72 + z;
+        // Each point aims at the next one down the trail; the last keeps going.
+        for (let k = 0; k < 6 && i; k++) Q[o - 6 + k] = P[o + k];
+        if (i === N - 1) for (let k = 0; k < 6; k++) Q[o + k] = 2 * P[o + k] - P[o - 6 + k];
       }
     }
     this.trails.geometry.attributes.position.needsUpdate = true;
+    this.trails.geometry.attributes.aNext.needsUpdate = true;
   }
 
   setEnvironment(tex, intensity = 1) {

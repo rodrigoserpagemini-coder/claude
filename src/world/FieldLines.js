@@ -1,6 +1,7 @@
 import {
-  AdditiveBlending, BufferAttribute, DoubleSide, InstancedBufferAttribute, InstancedBufferGeometry, Mesh, ShaderMaterial,
+  BufferAttribute, DoubleSide, InstancedBufferAttribute, InstancedBufferGeometry, Mesh, ShaderMaterial, Vector2,
 } from 'three';
+import { LIGHT } from '../render/blend.js';
 import { WORLD } from '../config.js';
 import { bendGLSL, bendUniform } from '../core/bend.js';
 import { TAU, damp } from '../core/math.js';
@@ -64,16 +65,16 @@ export class FieldLines {
     this.uniforms = {
       ...shared, uBend: bendUniform,
       uTravel: { value: 0 }, uTime: { value: 0 }, uTwistA: { value: 0 }, uTwistR: { value: 0 },
-      uWave: { value: 0.5 }, uKink: { value: 1 }, uGain: { value: 1 }, uSurge: { value: 0 }, uStorm: { value: 0 },
+      uWave: { value: 0.5 }, uKink: { value: 1 }, uGain: { value: 1 }, uSurge: { value: 0 }, uStorm: { value: 0 }, uNear: { value: new Vector2(2, 15) },
       uA: { value: null }, uB: { value: null },
     };
     const mat = new ShaderMaterial({
-      uniforms: this.uniforms, transparent: true, depthWrite: false, blending: AdditiveBlending, side: DoubleSide,
+      uniforms: this.uniforms, ...LIGHT, side: DoubleSide,
       vertexShader: /* glsl */ `
         ${bendGLSL}
         ${ribbonGLSL}
         attribute vec4 iLine;
-        uniform float uTravel, uTime, uTwistA, uTwistR, uWave, uKink, uStorm;
+        uniform float uTravel, uTime, uTwistA, uTwistR, uWave, uKink, uStorm; uniform vec2 uNear;
         varying vec3 vInfo;   // brightness, across, tint
         const float W = 6.28318530718 / ${PERIOD.toFixed(1)};
         vec3 at(float z) {
@@ -100,7 +101,7 @@ export class FieldLines {
           float pulse = fract(s / 90.0 + iLine.z * 5.0 + uTime * 0.55);
           pulse = pow(pulse, 14.0) * 5.0 + pow(fract(s / 45.0 - iLine.z * 3.0 + uTime * 0.2), 5.0) * 0.8;
           float dist = length(p - cameraPosition);
-          float fade = smoothstep(2.0, 15.0, dist) * (1.0 - smoothstep(0.72, 1.0, t));
+          float fade = smoothstep(uNear.x, uNear.y, dist) * (1.0 - smoothstep(0.72, 1.0, t));
           vInfo = vec3((0.34 + pulse * 0.6) * dim * fade, position.y, fract(iLine.z * 7.3));
         }
       `,
@@ -123,7 +124,7 @@ export class FieldLines {
 
   setDensity(f) { this.mesh.geometry.instanceCount = Math.max(18, Math.round(this.max * f)); }
 
-  update(dt, time, travel, step, atmos, surge, storm) {
+  update(dt, time, travel, step, atmos, surge, storm, quiet) {
     const u = this.uniforms;
     const shape = SHAPES[atmos.zone];
     this.twist = damp(this.twist, shape.twist, 0.9, dt);
@@ -133,7 +134,8 @@ export class FieldLines {
     u.uKink.value = damp(u.uKink.value, shape.kink, 0.9, dt);
     u.uTravel.value = travel % PERIOD;
     u.uTime.value = time;
-    u.uGain.value = atmos.lineGain;
+    u.uGain.value = atmos.lineGain * (1 - 0.5 * quiet);
+    u.uNear.value.set(2 + 10 * quiet, 15 + 22 * quiet);
     u.uA.value = atmos.lineA; u.uB.value = atmos.lineB;
     u.uSurge.value = surge;
     u.uStorm.value = storm;

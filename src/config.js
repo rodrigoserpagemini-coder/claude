@@ -93,7 +93,7 @@ export const ZONES = [
     space: ['#07020c', '#200a30'], corona: ['#ffc4f2', '#a04bd0'], coronaGain: 0.8,
     sun: ['#22062e', '#b04fc0', '#ffe3ff'], sunGain: 1.5, rim: '#ff6fd0',
     line: ['#c66bff', '#ff9d7a'], lineGain: 0.6, stars: 0.6,
-    arcade: ['#b965f0', '#ffb39a'], arcadeGain: 0.55,
+    arcade: ['#b965f0', '#ffb39a'], arcadeGain: 0.5,
     key: '#ffd0f4', fill: '#5a2a78', bounce: '#3a1250',
   },
   {
@@ -102,8 +102,8 @@ export const ZONES = [
     note: 'Laços coronais: arcos de plasma presos às manchas solares, muito maiores que a Terra.',
     space: ['#060301', '#241203'], corona: ['#ffe2a0', '#c07a1c'], coronaGain: 0.7,
     sun: ['#1c0d01', '#b8741a', '#fff0b8'], sunGain: 1.15, rim: '#ffc860',
-    line: ['#ffb63e', '#fff0c0'], lineGain: 0.5, stars: 0.3,
-    arcade: ['#f0a030', '#fff0c4'], arcadeGain: 1,
+    line: ['#cf8a24', '#ffe2a6'], lineGain: 0.44, stars: 0.3,
+    arcade: ['#b06a14', '#ffd890'], arcadeGain: 0.72,
     key: '#ffe0a0', fill: '#7a4a14', bounce: '#b0701c',
   },
   {
@@ -113,7 +113,7 @@ export const ZONES = [
     space: ['#010608', '#04242a'], corona: ['#b8fff6', '#178a92'], coronaGain: 0.5,
     sun: ['#01161a', '#0f7f88', '#dcfffb'], sunGain: 0.95, rim: '#6ff5ea',
     line: ['#35d6d6', '#d6fffa'], lineGain: 0.42, stars: 0.18,
-    arcade: ['#2cc4c8', '#e4fffc'], arcadeGain: 1.05,
+    arcade: ['#1fa3a8', '#c8fffa'], arcadeGain: 0.75,
     key: '#d2fff8', fill: '#14606a', bounce: '#1fa6a8',
   },
   {
@@ -123,7 +123,7 @@ export const ZONES = [
     space: ['#070101', '#2c0605'], corona: ['#ffb48a', '#c02a12'], coronaGain: 0.4,
     sun: ['#1c0202', '#b3220c', '#ffd2a0'], sunGain: 0.95, rim: '#ff7a48',
     line: ['#ff5a34', '#ffd0a8'], lineGain: 0.34, stars: 0.08,
-    arcade: ['#ff5030', '#ffd8b0'], arcadeGain: 0.75,
+    arcade: ['#e0401f', '#ffc090'], arcadeGain: 0.55,
     key: '#ffc79c', fill: '#7a1c10', bounce: '#d03a1a',
   },
 ];

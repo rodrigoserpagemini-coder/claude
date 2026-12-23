@@ -132,7 +132,7 @@ export class Sky {
             col = mix(col, surf, inside);
           }
 
-          gl_FragColor = vec4(col, 1.0);
+          gl_FragColor = vec4(col, 0.0);        // not solid: see render/blend.js
         }
       `,
     });

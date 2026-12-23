@@ -516,16 +516,16 @@ export class Cockpit {
 
   crack(side) {
     const a = side + (Math.random() - 0.5) * 0.7;
-    const x = 0.5 + Math.cos(a) * 0.47, y = 0.5 - Math.sin(a) * 0.44;
+    const x = 0.5 + Math.cos(a) * 0.485, y = 0.5 - Math.sin(a) * 0.465;
     const arms = [];
     for (let i = 0; i < 8; i++) {
       let ang = (i / 8) * TAU + Math.random() * 0.5, px = x * 1024, py = y * 576;
       const pts = [[px, py]], n = 3 + ((Math.random() * 4) | 0);
-      for (let k = 0; k < n; k++) { ang += (Math.random() - 0.5) * 0.7; const l = 14 + Math.random() * 34; px += Math.cos(ang) * l; py += Math.sin(ang) * l; pts.push([px, py]); }
+      for (let k = 0; k < n; k++) { ang += (Math.random() - 0.5) * 0.7; const l = 9 + Math.random() * 20; px += Math.cos(ang) * l; py += Math.sin(ang) * l; pts.push([px, py]); }
       arms.push(pts);
     }
-    this.cracks.push({ arms, t: 0, life: 9 });
-    if (this.cracks.length > 5) this.cracks.shift();
+    this.cracks.push({ arms, t: 0, life: 5 });
+    if (this.cracks.length > 3) this.cracks.shift();
     this.paintCracks();
   }
 
@@ -535,7 +535,7 @@ export class Cockpit {
     for (const c of this.cracks) {
       const k = 1 - c.t / c.life;
       g.lineJoin = 'round';
-      for (const pts of c.arms) for (const [w, style] of [[3.2, `rgba(0,0,0,${0.35 * k})`], [1.3, `rgba(235,248,255,${0.85 * k})`]]) {
+      for (const pts of c.arms) for (const [w, style] of [[2.6, `rgba(0,0,0,${0.3 * k})`], [1.1, `rgba(235,248,255,${0.7 * k})`]]) {
         g.lineWidth = w; g.strokeStyle = style;
         g.beginPath(); pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.stroke();
       }
@@ -549,6 +549,8 @@ export class Cockpit {
   resize(aspect) {
     this.aspect = aspect;
     this.camera.aspect = aspect;
+    // Upright phones: lift the dash so thumbs rest below the instruments.
+    if (aspect < 0.8) this.camera.setViewOffset(aspect, 1, 0, 0.1, aspect, 1); else this.camera.clearViewOffset();
     this.camera.updateProjectionMatrix();
     this.buildFrame(aspect);
     const th = Math.tan((FOV * Math.PI) / 360), h = 1.05 * th * 2;

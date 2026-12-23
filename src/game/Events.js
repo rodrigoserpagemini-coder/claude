@@ -134,7 +134,7 @@ export class Events {
       if (l.t < l.charge) {
         // Aiming: a closing ring and a hairline down the corridor.
         const p = l.t / l.charge;
-        const blink = 0.55 + 0.45 * Math.sin(l.t * 34);
+        const blink = 0.72 + 0.28 * Math.sin(l.t * 34);
         b.strands.push(2, x, y, 8, -230, 0, { r: 0.045, hue: 0.62, gain: 2.2 * blink, seed: l.seed });
         b.glow.push(2, x, y, 12, -230, 0, { width: LANE * lerp(1.7, 1, p), hue: 0.26, gain: 0.16 + 0.3 * p, dark: 0, e0: 6 });
         for (let i = 0; i < 6; i++) {
@@ -147,7 +147,7 @@ export class Events {
         const f = l.t - l.charge;
         const k = smoothstep(0, 0.06, f) * smoothstep(l.burn + 0.3, l.burn, f);
         const pulse = 1 + Math.sin(time * 70) * 0.05;
-        b.strands.push(2, x, y, 3, -250, 0, { r: LANE * 0.52 * k * pulse, hue: 0.92, gain: 2.6, seed: l.seed });
+        if (k > 0.2) b.strands.push(2, x, y, 3, -250, 0, { r: LANE * 0.52 * k * pulse, hue: 0.92, gain: 2.6, seed: l.seed });
         for (let i = 0; i < 4; i++) {
           b.glow.push(2, x, y, 6, -250, 0, { helix: LANE * 0.85 * k, phase: i * 1.571, turns: 3, spin: 9, width: 0.16 * k, hue: 0.7, gain: 1.6 * k, dark: 0, e0: 1.5 });
         }

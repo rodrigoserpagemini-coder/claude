@@ -26,6 +26,7 @@ export class World {
     this.yaw = 0;            // menus slide the Sun aside to make room for text
     this.lift = 0;
     this.storm = 0;
+    this.quiet = 0;
   }
 
   setDensity(f) {
@@ -41,10 +42,11 @@ export class World {
   }
 
   // step: units travelled this frame.
-  update(dt, { time, travel, step, speed, zone, radii, boost = 0, surge = 0, storm = 0, snap = false }) {
+  update(dt, { time, travel, step, speed, zone, radii, boost = 0, surge = 0, storm = 0, quiet = 0, snap = false }) {
     const a = this.atmos;
     a.update(dt, zone, radii, snap);
     this.storm = damp(this.storm, storm, 2.5, dt);
+    this.quiet = snap ? quiet : damp(this.quiet, quiet, 2.5, dt);     // thins the lines behind menus
     // The surface streams by faster the closer the ship skims it.
     this.spin += step * (0.00006 + 0.0011 * a.near * a.near);
     if (this.spin > Math.PI * 200) this.spin -= Math.PI * 200;
@@ -54,9 +56,9 @@ export class World {
     this.sunDir.set(Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
     this.sky.update(time, this.spin, this.sunDir, a, this.storm);
     this.stars.update(a, this.sunDir, this.px ?? 1);
-    this.arcades.update(dt, time, travel, a);
+    this.arcades.update(dt, time, travel, a, this.quiet);
     this.spicules.update(dt, time, this.spin, this.sunDir, a);
-    this.lines.update(dt, time, travel, step, a, Math.max(boost, surge), this.storm);
+    this.lines.update(dt, time, travel, step, a, Math.max(boost, surge), this.storm, this.quiet);
     this.streaks.update(travel, speed, boost, a);
   }
 }

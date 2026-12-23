@@ -1,4 +1,5 @@
-import { AdditiveBlending, BufferAttribute, BufferGeometry, Color, Points, ShaderMaterial } from 'three';
+import { BufferAttribute, BufferGeometry, Color, Points, ShaderMaterial } from 'three';
+import { LIGHT } from '../render/blend.js';
 import { bendGLSL, bendUniform } from '../core/bend.js';
 import { TAU } from '../core/math.js';
 
@@ -29,7 +30,7 @@ export class Sparks {
     });
     this.uniforms = { uBend: bendUniform, uScale: { value: 1 } };
     this.points = new Points(g, new ShaderMaterial({
-      uniforms: this.uniforms, transparent: true, depthWrite: false, blending: AdditiveBlending,
+      uniforms: this.uniforms, ...LIGHT,
       vertexShader: /* glsl */ `
         ${bendGLSL}
         attribute vec3 aColor; attribute vec2 aInfo; uniform float uScale;

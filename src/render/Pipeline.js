@@ -122,16 +122,18 @@ export class Pipeline {
         vec3 tex(vec2 p) { return texture2D(tScene, p).rgb; }
         float luma(vec3 c) { return dot(c / (1.0 + max(c.r, max(c.g, c.b))), vec3(0.299, 0.587, 0.114)); }
 
-        // Compact FXAA, judged on tone-mapped brightness so HDR edges count.
+        // Compact FXAA, judged on tone-mapped brightness so HDR edges count. It
+        // only touches the outline of solid geometry, marked in the alpha channel.
         vec3 sceneAA(vec2 p) {
-          vec3 m = tex(p);
-          vec3 nw = tex(p + vec2(-1.0, 1.0) * uTexel), ne = tex(p + uTexel);
-          vec3 sw = tex(p - uTexel), se = tex(p + vec2(1.0, -1.0) * uTexel);
-          float lm = luma(m), a = luma(nw), b = luma(ne), c = luma(sw), d = luma(se);
+          vec4 M = texture2D(tScene, p);
+          vec4 A = texture2D(tScene, p + vec2(-1.0, 1.0) * uTexel), B = texture2D(tScene, p + uTexel);
+          vec4 C = texture2D(tScene, p - uTexel), D = texture2D(tScene, p + vec2(1.0, -1.0) * uTexel);
+          vec3 m = M.rgb;
+          float lm = luma(m), a = luma(A.rgb), b = luma(B.rgb), c = luma(C.rgb), d = luma(D.rgb);
           float lo = min(lm, min(min(a, b), min(c, d))), hi = max(lm, max(max(a, b), max(c, d)));
-          if (hi - lo < max(0.03, hi * 0.11)) {
-            return max(m + (m - (nw + ne + sw + se) * 0.25) * uSharp, 0.0);
-          }
+          // Flat areas get a touch of sharpening instead, to recover upscaling.
+          if (hi - lo < max(0.03, hi * 0.11)) return max(m + (m - (A.rgb + B.rgb + C.rgb + D.rgb) * 0.25) * uSharp, 0.0);
+          if (max(M.a, max(max(A.a, B.a), max(C.a, D.a))) < 0.4) return m;
           vec2 dir = vec2((c + d) - (a + b), (a + c) - (b + d));
           float red = max((a + b + c + d) * 0.03125, 0.0078);
           dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + red), -8.0, 8.0) * uTexel;
@@ -197,9 +199,10 @@ export class Pipeline {
 
           col += crest * vec3(0.10, 0.085, 0.07);
           col *= 1.0 - uVignette * smoothstep(0.35, 1.15, r);
-          float edge = smoothstep(0.28, 0.98, r);
-          col += uEdge.rgb * uEdge.a * edge * edge;
-          col = mix(col, uFlash.rgb * 1.6, uFlash.a);
+          // Alarms glow in the corners only, never over the flight path.
+          float edge = smoothstep(0.72, 1.4, length(vUv * 2.0 - 1.0));
+          col += uEdge.rgb * uEdge.a * edge * edge * 0.55;
+          col = mix(col, uFlash.rgb * 1.6, uFlash.a * uFlash.a);
 
           col = aces(col * uTint * uExposure);
           col = mix(12.92 * col, 1.055 * pow(max(col, vec3(1e-5)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, col));

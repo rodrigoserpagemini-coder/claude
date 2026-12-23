@@ -56,7 +56,7 @@ export class Rig {
       fov = lerp(74, 84, t) + s.speed * 5 + this.boost * 8;
     } else if (s.view === 'orbit') {
       // The hangar: drag to turn around the ship.
-      const o = this.orbit, d = lerp(4.4, 6.6, t);
+      const o = this.orbit, d = lerp(5.2, 11, t);
       if (!s.dragging) { o.yaw += (o.vy + 0.12) * dt; o.pitch += o.vp * dt; }
       o.vy = damp(o.vy, 0, 2.5, dt); o.vp = damp(o.vp, 0, 4, dt);
       o.pitch = clamp(o.pitch, -0.5, 1.1);
@@ -65,7 +65,7 @@ export class Rig {
       // Slide the subject away from the panel instead of centring it.
       M.position.copy(A); M.up.copy(UP); M.lookAt(B); M.updateMatrix();
       const side = new Vector3().setFromMatrixColumn(M.matrix, 0), up = new Vector3().setFromMatrixColumn(M.matrix, 1);
-      const shift = side.multiplyScalar(-lerp(1.05, 0, t)).add(up.multiplyScalar(-lerp(0, 1.5, t)));
+      const shift = side.multiplyScalar(-lerp(1.55, 0, t)).add(up.multiplyScalar(-lerp(0, 2.35, t)));
       A.add(shift); B.add(shift);
       fov = 42;
     } else {

@@ -2,7 +2,7 @@ import {
   ACESFilmicToneMapping, Color, DirectionalLight, HemisphereLight, Mesh, PCFShadowMap, PMREMGenerator, Scene, Vector3, WebGLRenderer,
 } from 'three';
 import { Audio } from '../audio/Audio.js';
-import { DATA, ENERGY, SUN, WORLD, ZONES, baseSpeedAt, depthAt, distForRadii, sunlightAt, zoneIndex } from '../config.js';
+import { ENERGY, SUN, ZONES, depthAt, distForRadii, sunlightAt, zoneIndex } from '../config.js';
 import { Input } from '../core/Input.js';
 import { Quality } from '../core/Quality.js';
 import { updateBend } from '../core/bend.js';
@@ -16,7 +16,7 @@ import { World } from '../world/World.js';
 import { ACHIEVEMENTS, LIVERIES, MISSIONS, STAR_REWARD, UPGRADES, dailyFor, loadoutFor } from './campaign.js';
 import { Cockpit } from './Cockpit.js';
 import { Dive } from './Dive.js';
-import { FieldRenderer, Field } from './Field.js';
+import { FieldRenderer } from './Field.js';
 import { ParkerProbe } from './ParkerProbe.js';
 import { Rig } from './Rig.js';
 import { Save } from './Save.js';
@@ -25,16 +25,16 @@ import { Ship } from './Ship.js';
 // Where the camera sits and how the Sun is placed behind each menu. `tall`
 // variants serve portrait screens, where text sits below the picture.
 const POSES = {
-  title: { at: [-2.5, 0.75, 5.2], to: [0.9, 0.35, -6], fov: 48, yaw: 0.3, lift: -0.02, tallAt: [-0.4, 0.4, 7.4], tallTo: [0, -1.9, -4], tallFov: 58, tallYaw: 0.02 },
+  title: { at: [-2.5, 0.75, 5.2], to: [0.9, 0.35, -6], fov: 48, yaw: 0.4, lift: -0.02, tallAt: [-0.5, 0.5, 8.4], tallTo: [0, -3.1, -4], tallFov: 58, tallYaw: 0.02 },
   plan: { at: [-3.4, 1.5, 7], to: [0.6, 0.2, -8], fov: 46, yaw: 0.34, lift: 0, tallAt: [0, 0.9, 9], tallTo: [0, -3.4, -6], tallFov: 62, tallYaw: 0 },
   records: { at: [-6, 2.2, 6], to: [-2, 1, -8], fov: 46, yaw: 0.42, lift: 0.02, tallAt: [0, 1.4, 10], tallTo: [0, -5, -6], tallFov: 62, tallYaw: 0 },
   results: { at: [-2.9, 1.1, 5], to: [1.0, 0.1, -5], fov: 48, yaw: 0.32, lift: 0, tallAt: [-0.3, 0.6, 7.6], tallTo: [0, -2.6, -4], tallFov: 60, tallYaw: 0 },
   intro: { at: [2.7, 0.5, -3.4], to: [-0.3, 0.1, 0.2], fov: 44 },
   outro: { at: [-3.6, 0.7, 1.6], to: [0.4, 0.1, -1.4], fov: 46, tallAt: [-3.4, 1, 3.4], tallTo: [0, 0, -1], tallFov: 58 },
 };
+const QUIET = { title: 0.25, plan: 0.45, results: 0.45, hangar: 1, records: 1, settings: 1 };   // fewer lines behind text
 const TOUR = [7, 17, 11, 3.7, 1.7];        // the title screen drifts through the regions
 const V = new Vector3();
-const ORDINAL = ['primeira', 'segunda', 'terceira', 'quarta', 'quinta', 'sexta', 'sétima', 'oitava'];
 
 export class Game {
   constructor(canvas) {
@@ -50,7 +50,7 @@ export class Game {
     this.world = new World(r, this.scene, {});
     this.pipe = new Pipeline(r, this.world.noise);
     this.batches = new FieldRenderer(this.scene, this.world.noise, this.world.shared);
-    this.ship = new Ship(this.scene, this.world.noise);
+    this.ship = new Ship(this.scene, this.world.noise, this.world.shared);
     this.parker = new ParkerProbe(this.scene);
     this.sparks = new Sparks(this.scene);
     this.cockpit = new Cockpit();
@@ -221,8 +221,10 @@ export class Game {
 
   // Called by the menus whenever a screen opens.
   menuScene(name, { radii } = {}) {
-    const before = this.screen;
+    if (this.state === 'paused') return;               // settings opened mid-dive keep the view
+    const before = this.screen, r = this.result;
     this.screen = name;
+    this.ship.visible = name !== 'results' || !r || r.won || r.cause === 'abort';
     if (name === 'hangar') this.menuGoal = 7;
     else if (radii) this.menuGoal = radii;
     else if (name === 'title') { this.menuGoal = this.menuRadii; this.tour = 0; }
@@ -297,6 +299,7 @@ export class Game {
     this.state = 'paused';
     this.input.active = false; this.input.release();
     document.body.classList.remove('flying');
+    this.hud.show(false);
     this.menus.show('pause');
     this.audio.duck(true);
   }
@@ -304,6 +307,7 @@ export class Game {
   resume() {
     if (this.state !== 'paused') return;
     this.menus.hide();
+    this.hud.show(true);
     this.state = 'dive';
     this.input.active = true;
     document.body.classList.add('flying');
@@ -409,7 +413,6 @@ export class Game {
     document.body.classList.remove('flying');
     this.hud.show(false);
     this.parker.group.visible = false;
-    this.ship.visible = d.won || d.cause === 'abort';
     this.menuRadii = Math.max(d.radii, 1.35);
     this.menuGoal = this.menuRadii;
     this.travel = d.travel;
@@ -468,7 +471,7 @@ export class Game {
       case 'hit': {
         const [x, y] = this.shipOnScreen();
         this.pipe.shockwave(x, y, calm ? 0.5 : 1.1, 0.7, 1.1);
-        this.fx.edge = 1; this.fx.flash = calm ? 0 : 0.35; this.fx.aberration = calm ? 0 : 0.03;
+        this.fx.edge = 1; this.fx.aberration = calm ? 0 : 0.022;
         this.rig.shake = 1.4;
         const side = a.dist ? this.sideOf(a) : [0, 1];
         this.rig.jolt(-side[0], -side[1], 0.45);
@@ -533,8 +536,8 @@ export class Game {
         const t = {
           storm: ['Ejeção de massa coronal', 'Ache o vão entre os plasmoides', 'alert'],
           flare: ['Erupção de classe X', 'Saia da mira antes do disparo', 'alert'],
-          uplink: [`Janela de enlace: ${a.station}`, 'Fique dentro do aro azul para transmitir', 'link'],
-          comet: ['Cometa rasante', 'Abrigue-se na cauda para esfriar o escudo', 'link'],
+          uplink: [`Janela de enlace: ${a.station}`, 'Fique dentro do aro azul para transmitir', 'assist'],
+          comet: ['Cometa rasante', 'Abrigue-se na cauda para esfriar o escudo', 'assist'],
         }[a.kind];
         hud.banner(t[0], t[1], a.warn + 1.2, { kind: t[2] });
         au.sfx(a.kind === 'storm' || a.kind === 'flare' ? 'siren' : 'signal');
@@ -544,7 +547,7 @@ export class Game {
       case 'event':
         if (a.kind === 'storm') hud.banner('Ejeção de massa coronal', 'Aguente firme', a.life, { kind: 'alert', timed: true });
         else if (a.kind === 'flare') hud.banner('Erupção de classe X', 'Saia da mira antes do disparo', a.life, { kind: 'alert', timed: true });
-        else hud.banner(a.kind === 'uplink' ? `Enlace com ${a.station}` : 'Cometa rasante', a.kind === 'uplink' ? 'Fique dentro do aro azul para transmitir' : 'Abrigue-se na cauda para esfriar o escudo', a.life, { kind: 'link', timed: true });
+        else hud.banner(a.kind === 'uplink' ? `Enlace com ${a.station}` : 'Cometa rasante', a.kind === 'uplink' ? 'Fique dentro do aro azul para transmitir' : 'Abrigue-se na cauda para esfriar o escudo', a.life, { kind: 'assist', timed: true });
         if (a.kind === 'storm') au.sfx('storm');
         break;
       case 'eventEnd': {
@@ -573,12 +576,14 @@ export class Game {
       case 'breach':
         this.state = 'dying'; this.stateTime = 0;
         this.input.active = false;
-        this.fx.edge = 1; this.fx.flash = calm ? 0.25 : 0.8; this.flashColor = '#fff0d0';
+        this.fx.edge = 1; this.fx.flash = calm ? 0.25 : 0.75; this.flashColor = '#fff0d0';
+        this.blast = { t: 0, x: s.x, y: s.y };
         this.rig.shake = 2.2;
         if (this.view === 'cockpit') { this.view = 'chase'; this.keepView = true; this.rig.glide(0.7); }
         this.pipe.shockwave(...this.shipOnScreen(), calm ? 0.8 : 2, 1.4, 1.6);
-        this.sparks.burst(s.x, s.y, 0, 380, { color: '#ffd9a0', speed: 17, life: 1.9, size: 34, gain: 5, drag: 1.3 });
-        this.sparks.burst(s.x, s.y, 0, 160, { color: '#ff5a1f', speed: 9, life: 2.4, size: 44, gain: 3, drag: 1.0 });
+        this.sparks.clear();
+        this.sparks.burst(s.x, s.y, 0, 420, { color: '#ffd9a0', speed: 11, life: 1.7, size: 26, gain: 6, drag: 1.5 });
+        this.sparks.burst(s.x, s.y, 0, 260, { color: '#ff5a1f', speed: 5, life: 2.2, size: 34, gain: 4, drag: 1.1 });
         this.ship.visible = false;
         this.slow = 0.35; this.slowHold = 1.1;
         this.hud.banner(null); this.hud.hint(null);
@@ -662,7 +667,7 @@ export class Game {
   step(dt, real) {
     const flying = this.state === 'dive', d = this.dive;
     if (this.state === 'paused') dt = 0;
-    this.clock += dt || real * 0;
+    this.clock += dt;
     this.stateTime = (this.stateTime ?? 0) + real;
     this.input.update(real);
 
@@ -729,17 +734,21 @@ export class Game {
     const e = d.events.now, live = !menu && e?.phase === 'live' ? e.kind : null;
     const storm = !menu && e?.kind === 'storm' ? (e.phase === 'live' ? 1 : 0.4) : 0;
     w.setView(cam.fov, this.pxHeight, this.q.scale * this.renderer.getPixelRatio());
-    w.update(dt || 0.0001, { time: this.clock, travel, step: moved, speed, zone, radii, boost: boost ? 1 : 0, surge: d.surge > 0 && !menu ? 0.6 : 0, storm, snap });
+    w.update(dt || 0.0001, { time: this.clock, travel, step: moved, speed, zone, radii, boost: boost ? 1 : 0, surge: d.surge > 0 && !menu ? 0.6 : 0, storm, quiet: menu ? QUIET[this.screen] ?? 0.6 : 0, snap });
 
     // Ship.
     const heat = menu ? 0.18 : clamp01(d.heat / 100);
     this.ship.update(Math.max(dt, 0.0001), {
       body, time: this.clock, heat, speed: menu ? 0.35 : 0.4 + speedN * 0.6, boost, shield: !menu && d.shield > 0,
+      parked: menu && this.screen === 'hangar',
       blink: flying && d.invuln > 0.05, show: this.rig.blend < 0.55 || !inside, step: Math.max(moved, 0.0001),
     });
     this.key.position.copy(w.sunDir).multiplyScalar(50);
     this.key.color.copy(w.atmos.key); this.key.intensity = 5 + 2.5 * w.atmos.near;
     this.fill.color.copy(w.atmos.fill); this.fill.groundColor.copy(w.atmos.bounce);
+    // Work lights for the hangar.
+    this.studio = damp(this.studio ?? 0, menu && this.screen === 'hangar' ? 1 : 0, 3, real);
+    this.fill.intensity = 2.2 + 1.8 * this.studio; this.rear.intensity = 0.9 + 3.4 * this.studio;
     if (!menu) this.parker.update(travel, speed, this.clock); else this.parker.group.visible = false;
 
     // Hazards, pickups, set pieces.
@@ -750,14 +759,15 @@ export class Game {
       d.field.draw(b, d.time);
       d.events.draw(b, d.time);
       if (flying) this.drawAids(b, inside);
+      if (this.state === 'dying') this.drawBlast(b, dt);
     }
     b.end();
     this.exhaust(dt, body, boost, heat, inside || menu);
     this.sparks.uniforms.uScale.value = this.pxHeight / 900 * 8;
-    this.sparks.update(dt, speed, body);
+    // Debris keeps most of the ship's own speed instead of rushing the camera.
+    this.sparks.update(dt, this.state === 'dying' ? 1.5 : speed * 0.4, body);
 
     this.present(dt, real, { inside, heat, boost, speedN, storm, depth, radii, zone, live, menu });
-    this.menus.tick(real);
   }
 
   // Reticle along the flight line and, with the nav computer, the clear route.
@@ -776,6 +786,15 @@ export class Game {
       b.sprites.push(2, p.x, p.y, z, 1.15, 0.12 * f, 1.0 * f, 0.55 * f);
       if (n === 1) b.sprites.push(0, p.x, p.y, z, 0.5, 0.1 * f, 0.8 * f, 0.45 * f);
     }
+  }
+
+  // The ship coming apart: a ball of plasma that swells, cools and thins out.
+  drawBlast(b, dt) {
+    const e = this.blast, t = (e.t += dt), k = smoothstep(1.1, 0.15, t), r = 1.7 * (1 - Math.exp(-t * 6)) * smoothstep(0.75, 0.2, t);
+    if (k <= 0) return;
+    if (r > 0.08) b.blobs.push(e.x, e.y, 0, r, 0.37, 0.75 - t * 0.35, 1.3, 0.24);
+    b.sprites.push(0, e.x, e.y, 0, 3 + t * 5, 1.7 * k * k, 0.62 * k * k, 0.14 * k * k);
+    b.sprites.push(2, e.x, e.y, 0, 1 + t * 11, 0.8 * k * k, 0.4 * k * k, 0.16 * k * k);
   }
 
   exhaust(dt, body, boost, heat, hidden) {
@@ -805,7 +824,7 @@ export class Game {
     const alarm = !menu && heat > 0.78 && this.state === 'dive' ? (heat - 0.78) * 2.2 * (calm ? 0.6 : 0.7 + 0.3 * Math.sin(this.clock * 8)) : 0;
     u.uEdge.value.set(1, 0.12, 0.04, Math.max(fx.edge * 0.8, alarm) * (inside ? 0.45 : 1));
     u.uHaze.value = damp(u.uHaze.value, menu || calm ? 0 : heat * heat * 0.55 + storm * 0.2, 3, real);
-    u.uAberration.value = fx.aberration + (calm ? 0 : this.rig.boost * 0.006);
+    u.uAberration.value = fx.aberration + (calm ? 0 : this.rig.boost * 0.0025);
     u.uTime.value = this.clock;
     V.copy(w.sunDir).multiplyScalar(100).add(cam.position).project(cam);
     u.uSun.value.set(V.x * 0.5 + 0.5, V.y * 0.5 + 0.5, V.z < 1 && w.atmos.angular < 0.45 && Math.abs(V.x) < 1.15 && Math.abs(V.y) < 1.15 ? 1 : 0);
@@ -859,4 +878,3 @@ export class Game {
 
 const TMP = new Color();
 const NO_DIVE = { radii: 99, from: 0, finish: 0, time: 0, zone: 0, won: false, comeback: false, stats: { grazes: 0, close: 0, hits: 1, storms: 0, cleanStorms: 0, flares: 0, comets: 0, uplinks: 0, runs: 0, maxCombo: 0, maxHeat: 100 } };
-export { DATA, ORDINAL, WORLD, baseSpeedAt, Field };

@@ -1,4 +1,4 @@
-import { SUN, ZONES, depthAt, distForRadii } from '../config.js';
+import { ZONES, depthAt, distForRadii } from '../config.js';
 import { clamp01 } from '../core/math.js';
 import { $, el, fmt, icon } from './dom.js';
 import { drawRadar } from './radar.js';
@@ -151,6 +151,7 @@ export class HUD {
     this.cardLeft = title ? seconds : 0;
     if (!title) return;
     n.children[0].textContent = title; n.children[1].textContent = sub;
+    n.style.setProperty('--t', `${seconds}s`);
     n.style.animation = 'none'; void n.offsetWidth; n.style.animation = '';
   }
 
@@ -166,4 +167,3 @@ export class HUD {
     for (const p of ['k-', 't-']) { const n = $(p + kind); n.classList.remove('denied'); void n.offsetWidth; n.classList.add('denied'); }
   }
 }
-export { SUN };
