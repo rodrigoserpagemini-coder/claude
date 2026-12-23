@@ -16,6 +16,10 @@ export function fullscreenTriangle() {
 
 // Heavy noise is evaluated once, on the GPU, into textures. At run time the
 // shaders only fetch: that is what lets the scene run on integrated graphics.
+//
+// Each function returns a job: `texture` can be handed to materials right away,
+// `compile()` issues its shader, and running `steps` in order fills the texture
+// in, a piece at a time so a slow card never stalls the page.
 
 // Tiling noise, 512², mipmapped:
 //   R  soft fbm            (clouds, streamers)
@@ -99,17 +103,31 @@ export function bakeNoise(renderer, size = 512) {
       }
     `,
   });
-  const scene = new Scene();
   const mesh = new Mesh(fullscreenTriangle(), mat);
   mesh.frustumCulled = false;
+  return job(renderer, rt, mesh, [new OrthographicCamera()]);
+}
+
+// One camera per face to draw; mipmaps are built once, after the last.
+function job(renderer, rt, mesh, cams) {
+  const scene = new Scene();
   scene.add(mesh);
-  const prev = renderer.getRenderTarget();
-  renderer.setRenderTarget(rt);
-  renderer.render(scene, new OrthographicCamera());
-  renderer.setRenderTarget(prev);
-  mat.dispose();
-  mesh.geometry.dispose();
-  return rt.texture;
+  return {
+    texture: rt.texture,
+    compile() {
+      renderer.setRenderTarget(rt);
+      renderer.compile(scene, cams[0]);
+      renderer.setRenderTarget(null);
+    },
+    steps: cams.map((cam, face) => () => {
+      const last = face === cams.length - 1;
+      rt.texture.generateMipmaps = last;
+      renderer.setRenderTarget(rt, face);
+      renderer.render(scene, cam);
+      renderer.setRenderTarget(null);
+      if (last) { mesh.material.dispose(); mesh.geometry.dispose(); }
+    }),
+  };
 }
 
 // The Sun's surface as a cube map of data, not colour, so each region of the
@@ -189,12 +207,9 @@ export function bakeSun(renderer, size = 1024) {
       }
     `,
   });
-  const scene = new Scene();
-  const mesh = new Mesh(new BoxGeometry(2, 2, 2, 1, 1, 1), mat);
-  scene.add(mesh);
-  const cam = new CubeCamera(0.1, 10, rt);
-  cam.update(renderer, scene);
-  mat.dispose();
-  mesh.geometry.dispose();
-  return rt.texture;
+  const cube = new CubeCamera(0.1, 10, rt);
+  cube.coordinateSystem = renderer.coordinateSystem;
+  cube.updateCoordinateSystem();
+  cube.updateMatrixWorld();
+  return job(renderer, rt, new Mesh(new BoxGeometry(2, 2, 2, 1, 1, 1), mat), cube.children);
 }

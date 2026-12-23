@@ -36,6 +36,7 @@ export class Menus {
     if (name === 'results' || name === 'pause') this.stack = [];
     this.current = name;
     if (data) this.data[name] = data;
+    this.game.setPhoto(name === 'photo');
     const node = this[name](this.data[name]);
     node.classList.add('screen', name);
     this.root.replaceChildren(node);
@@ -45,7 +46,7 @@ export class Menus {
     (node.querySelector('[data-first]') ?? node.querySelector('button'))?.focus({ preventScroll: true, focusVisible: false });
   }
 
-  hide() { this.root.hidden = true; this.root.replaceChildren(); this.current = null; this.stack = []; }
+  hide() { this.game.setPhoto(false); this.root.hidden = true; this.root.replaceChildren(); this.current = null; this.stack = []; }
 
   back() {
     if (!this.current) return;
@@ -60,6 +61,7 @@ export class Menus {
   // --- keyboard and gamepad focus --------------------------------------------------
 
   nav(dx, dy) {
+    if (this.current === 'photo') { this.game.turnPhoto(dx, dy); return; }
     const a = document.activeElement, all = [...this.root.querySelectorAll('button:not(:disabled), input')].filter((n) => n.offsetParent !== null);
     if (!all.length) return;
     if (!this.root.contains(a)) { all[0].focus(); return; }
@@ -261,6 +263,7 @@ export class Menus {
     let sure = false;
     return el('section', {}, el('div.col', {}, this.head('Ajustes'),
       row('Qualidade gráfica', 'No automático, o jogo se adapta à sua placa de vídeo', seg('quality', [['auto', 'Auto'], ['low', 'Baixa'], ['medium', 'Média'], ['high', 'Alta'], ['ultra', 'Ultra']], (v) => g.quality.set(v))),
+      document.fullscreenEnabled ? row('Tela cheia', g.touchDevice ? '' : 'Ou aperte F a qualquer momento', el('div.segmented.full', { role: 'group' }, [[true, 'Sim'], [false, 'Não']].map(([v, t]) => el('button', { className: !!document.fullscreenElement === v ? 'on' : '', onclick: () => g.fullscreen(v) }, t)))) : null,
       row('Câmera', 'Troque durante o voo com a tecla C', seg('view', [['chase', 'Externa'], ['cockpit', 'Cabine']], (v) => { g.view = v; })),
       row('Música', '', slide('music', 0, 1, 0.05, pct)),
       row('Efeitos sonoros', '', slide('sfx', 0, 1, 0.05, pct)),
@@ -273,6 +276,11 @@ export class Menus {
       g.touchDevice ? null : [el('h3.sub', {}, 'Controles'), this.keys(true)]));
   }
 
+  refreshFullscreen() {
+    const b = this.root.querySelectorAll('.full button'), on = !!document.fullscreenElement;
+    if (b.length) { b[0].classList.toggle('on', on); b[1].classList.toggle('on', !on); }
+  }
+
   // --- pause -----------------------------------------------------------------------------------------------
 
   pause() {
@@ -283,9 +291,37 @@ export class Menus {
       el('button.primary', { 'data-first': true, onclick: () => g.resume() }, el('span', {}, 'Continuar')),
       el('nav', {},
         el('button.link', { onclick: () => { this.hide(); g.state = 'menu'; g.audio.duck(false); g.play(g.mode); } }, el('span', {}, 'Recomeçar')),
+        el('button.link', { onclick: () => this.show('photo') }, el('span', {}, 'Modo foto')),
         el('button.link', { onclick: () => this.show('settings') }, el('span', {}, 'Ajustes')),
         el('button.link', { onclick: () => { this.hide(); g.abandon(); } }, el('span', {}, 'Encerrar mergulho'))),
       touch ? null : this.keys(g.dive.load.pulse)));
+  }
+
+  // --- photo mode ---------------------------------------------------------------------------------------------
+
+  photo() {
+    const g = this.game, d = g.dive;
+    const lines = [`${fmt(d.radii, 2)} R☉`, `${ZONES[d.zone].name}, a bordo da Ícaro-1`];
+    this.caption ??= true;
+    const tag = el('p.caption', { hidden: !this.caption }, el('b', {}, lines[0]), el('span', {}, lines[1]));
+    const save = el('button.primary', { 'data-first': true, onclick: async () => {
+      const label = save.firstChild, name = `mergulho-solar-${fmt(d.radii, 2).replace(',', '-')}.png`;
+      const say = (t) => { label.textContent = t; setTimeout(() => { label.textContent = 'Salvar imagem'; }, 1800); };
+      const blob = await g.snapshot(this.caption ? lines : null);
+      if (!blob) { say('Não deu certo'); return; }
+      const file = new File([blob], name, { type: 'image/png' });
+      if (g.touchDevice && navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file] }); } catch { /* cancelled */ } return; }
+      const a = el('a', { href: URL.createObjectURL(blob), download: name });
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      say('Imagem salva');
+    } }, el('span', {}, 'Salvar imagem'));
+    return el('section', {}, tag,
+      el('div.bar', {},
+        el('p', {}, g.touchDevice ? 'Arraste para girar, belisque para aproximar' : 'Arraste para girar, role para aproximar'),
+        el('div', {}, save,
+          el('button.ghost', { onclick: (e) => { this.caption = !this.caption; tag.hidden = !this.caption; e.currentTarget.textContent = this.caption ? 'Sem legenda' : 'Com legenda'; } }, this.caption ? 'Sem legenda' : 'Com legenda'),
+          el('button.ghost', { onclick: () => this.back() }, 'Voltar'))));
   }
 
   keys(pulse) {
@@ -296,7 +332,8 @@ export class Menus {
       el('dt', {}, k('E'), ' ou botão direito'), el('dd', {}, 'escudo magnético'),
       pulse ? [el('dt', {}, k('Q')), el('dd', {}, 'pulso magnético')] : null,
       el('dt', {}, k('C')), el('dd', {}, 'trocar de câmera'),
-      el('dt', {}, k('M')), el('dd', {}, 'som'));
+      el('dt', {}, k('M')), el('dd', {}, 'som'),
+      el('dt', {}, k('F')), el('dd', {}, 'tela cheia'));
   }
 
   // --- results ----------------------------------------------------------------------------------------------

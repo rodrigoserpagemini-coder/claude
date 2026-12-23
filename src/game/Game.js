@@ -61,7 +61,6 @@ export class Game {
     this.rear.position.set(-2, 5, 8);
     this.scene.add(this.key, this.fill, this.rear);
     this.rig = new Rig();
-    this.bakeEnvironments();
 
     this.audio = new Audio();
     this.input = new Input(canvas);
@@ -86,31 +85,79 @@ export class Game {
     this.quality = new Quality(r.getContext(), (q) => this.applyQuality(q));
     this.quality.set(this.save.data.settings.quality);
     this.menus = new Menus(this);
-    this.bind();
     this.applySettings();
     this.applyLivery();
     this.resize();
     this.rig.glide(0);
-    this.menus.show('title');
-    this.warm();
-    this.last = performance.now();
-    r.setAnimationLoop(() => this.frame());
   }
 
   // --- setup ----------------------------------------------------------------------
 
-  // One reflection map per region, rendered from the sky itself.
-  bakeEnvironments() {
-    const pm = new PMREMGenerator(this.renderer), sc = new Scene();
-    const sky = new Mesh(this.world.sky.mesh.geometry, this.world.sky.mesh.material);
+  // Get everything ready without freezing the page. The driver compiles shaders
+  // on its own threads, so all of them are issued first and waited for together;
+  // `progress` receives 0 to 1.
+  async prepare(progress = () => {}) {
+    const r = this.renderer, w = this.world, cam = this.rig.cam;
+    const skies = new Scene(), sky = new Mesh(w.sky.mesh.geometry, w.sky.mesh.material);
     sky.frustumCulled = false;
-    sc.add(sky);
-    this.envs = ZONES.map((z, i) => {
+    skies.add(sky);
+    for (const b of w.bakes) b.compile();
+    r.setRenderTarget(this.pipe.target);
+    r.compile(skies, cam);
+    const first = [...r.info.programs];
+    // Lit materials have to wait for the reflections; the rest does not.
+    this.scene.traverse((o) => { if (o.material?.isShaderMaterial) r.compile(o, cam, this.scene); });
+    this.pipe.compile();
+    await this.compiled(first, (f) => progress(f * 0.5));
+
+    const steps = [...w.bakes.flatMap((b) => b.steps), ...this.environmentSteps(skies)];
+    for (let i = 0; i < steps.length; i++) {
+      steps[i]();
+      await this.caughtUp();
+      progress(0.5 + (0.35 * (i + 1)) / steps.length);
+    }
+    this.useEnvironment(2);
+    r.setRenderTarget(this.pipe.target);
+    r.compile(this.scene, cam);
+    r.setRenderTarget(null);
+    r.compile(this.cockpit.scene, this.cockpit.camera);
+    await this.compiled(r.info.programs, (f) => progress(0.85 + f * 0.15));
+
+    this.bind();
+    this.resize();
+    this.menus.show('title');
+    this.last = performance.now();
+    r.setAnimationLoop(() => this.frame());
+  }
+
+  // Waits for these shaders, however long the driver takes.
+  async compiled(programs, progress) {
+    for (;;) {
+      const ready = programs.filter((p) => p.isReady()).length;
+      progress(ready / programs.length);
+      if (ready === programs.length) return;
+      await new Promise((go) => setTimeout(go, 30));
+    }
+  }
+
+  // Resolves when the graphics card has finished everything asked of it so far.
+  async caughtUp() {
+    const gl = this.renderer.getContext(), fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    do await new Promise((go) => setTimeout(go, 0)); while (gl.getSyncParameter(fence, gl.SYNC_STATUS) === gl.UNSIGNALED);
+    gl.deleteSync(fence);
+  }
+
+  // One reflection map per region, rendered from the sky itself.
+  environmentSteps(skies) {
+    const pm = new PMREMGenerator(this.renderer);
+    this.envs = [];
+    return ZONES.map((z, i) => () => {
       const next = ZONES[i + 1]?.from ?? 1.2;
       this.world.update(0.016, { time: 0, travel: 0, step: 0, speed: 0, zone: i, radii: lerp(z.from, next, 0.5), snap: true });
-      return pm.fromScene(sc, 0, 0.1, 100).texture;
+      this.envs.push(pm.fromScene(skies, 0, 0.1, 100).texture);
+      if (i === ZONES.length - 1) pm.dispose();
     });
-    pm.dispose();
   }
 
   useEnvironment(zone) {
@@ -119,16 +166,6 @@ export class Game {
     this.ship.setEnvironment(this.envs[zone], 1);
     this.cockpit.setEnvironment(this.envs[zone], 0.7);
     this.parker.setEnvironment(this.envs[zone]);
-  }
-
-  // Compile every shader up front, for the target each will be drawn to.
-  warm() {
-    this.useEnvironment(2);
-    const r = this.renderer;
-    r.setRenderTarget(this.pipe.target);
-    r.compile(this.scene, this.rig.cam);
-    r.setRenderTarget(null);
-    r.compile(this.cockpit.scene, this.cockpit.camera);
   }
 
   bind() {
@@ -151,19 +188,38 @@ export class Game {
       if (document.hidden) { if (this.state === 'dive') this.pause(); this.audio.suspend(); } else this.audio.resume();
       this.last = performance.now();
     });
+    // Full screen. Leaving it mid-dive (the browser takes the Esc key) pauses.
+    window.addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'f' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) this.fullscreen(!document.fullscreenElement); });
+    document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && this.state === 'dive') this.pause(); this.menus.refreshFullscreen(); });
     const unlock = () => this.audio.start();
     window.addEventListener('pointerdown', unlock);
     window.addEventListener('keydown', unlock);
-    // Drag to turn the ship in the hangar.
+    // Drag to turn around the ship, in the hangar and in photo mode; there, the
+    // wheel or a pinch also moves closer.
     this.drag = null;
-    this.canvas.addEventListener('pointerdown', (e) => { if (this.screen === 'hangar') this.drag = { x: e.clientX, y: e.clientY }; });
+    const fingers = new Map(), spread = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+    this.canvas.addEventListener('pointerdown', (e) => {
+      if (this.screen !== 'hangar' && !this.photo) return;
+      fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      this.drag = { x: e.clientX, y: e.clientY };
+      this.pinch = fingers.size === 2 ? spread() : 0;
+    });
     window.addEventListener('pointermove', (e) => {
-      if (!this.drag) return;
-      const o = this.rig.orbit, dx = e.clientX - this.drag.x, dy = e.clientY - this.drag.y;
+      if (!this.drag || !fingers.has(e.pointerId)) return;
+      fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this.pinch && fingers.size === 2) { const now = spread(); this.rig.still.dist *= this.pinch / Math.max(now, 1); this.pinch = now; return; }
+      const o = this.photo ? this.rig.still : this.rig.orbit, dx = e.clientX - this.drag.x, dy = e.clientY - this.drag.y;
       o.yaw -= dx * 0.008; o.pitch += dy * 0.006; o.vy = -dx * 0.3; o.vp = dy * 0.12;
       this.drag = { x: e.clientX, y: e.clientY };
     });
-    window.addEventListener('pointerup', () => { this.drag = null; });
+    const lift = (e) => { fingers.delete(e.pointerId); this.pinch = 0; const [rest] = fingers.values(); this.drag = rest ? { ...rest } : null; };
+    window.addEventListener('pointerup', lift);
+    window.addEventListener('pointercancel', lift);
+    this.canvas.addEventListener('wheel', (e) => { if (this.photo) { e.preventDefault(); this.rig.still.dist *= Math.exp(e.deltaY * 0.0012); } }, { passive: false });
+  }
+
+  fullscreen(on) {
+    try { (on ? document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }) : document.exitFullscreen?.())?.catch?.(() => {}); } catch { /* not allowed here */ }
   }
 
   applyQuality(q) {
@@ -171,6 +227,7 @@ export class Game {
     this.pipe.configure({ samples: q.samples, levels: q.levels });
     this.world.setDensity(q.density);
     this.batches.threads = q.threads;
+    this.batches.strands.setDetail(q.threads > 2);
     this.sparks.amount = q.sparks;
     this.cockpit.setShadows(q.shadows);
     this.resize();
@@ -303,6 +360,35 @@ export class Game {
     this.hud.show(false);
     this.menus.show('pause');
     this.audio.duck(true);
+  }
+
+  // Photo mode: the dive is frozen, so the camera is free and the picture finer.
+  setPhoto(on) {
+    if (on === !!this.photo) return;
+    this.photo = on;
+    if (on) Object.assign(this.rig.still, { yaw: 0.62, pitch: 0.2, dist: 5.6, d: 5.6, vy: 0, vp: 0 });
+    this.drag = null;
+    this.quality.still(on);
+    this.rig.glide(on ? 0.9 : 0.6);
+  }
+
+  turnPhoto(dx, dy) { const o = this.rig.still; o.yaw += dx * 0.12; o.pitch -= dy * 0.09; }
+
+  // The picture as a PNG, with an optional caption in the corner.
+  async snapshot(caption) {
+    this.step(0, 0);                 // draw and read in one go, before the canvas is cleared
+    const src = this.canvas, out = document.createElement('canvas');
+    out.width = src.width; out.height = src.height;
+    const g = out.getContext('2d'), u = Math.min(out.width, out.height) / 100;
+    g.drawImage(src, 0, 0);
+    if (caption) {
+      const [big, small] = caption, display = getComputedStyle(document.documentElement).getPropertyValue('--display') || 'sans-serif';
+      g.shadowColor = 'rgba(0,0,0,0.7)'; g.shadowBlur = u * 1.5;
+      g.fillStyle = '#fff3e0'; g.textBaseline = 'alphabetic';
+      g.font = `800 ${u * 7}px ${display}`; g.fillText(big, u * 4, out.height - u * 7.4);
+      g.font = `600 ${u * 3}px ${display}`; g.fillText(small, u * 4, out.height - u * 3.8);
+    }
+    return new Promise((ok) => out.toBlob(ok, 'image/png'));
   }
 
   resume() {
@@ -658,7 +744,7 @@ export class Game {
   frame() {
     const now = performance.now(), raw = (now - this.last) / 1000;
     this.last = now;
-    this.quality.sample(raw);
+    if (!this.photo) this.quality.sample(raw);
     const real = Math.min(raw, 0.05);
     if (this.slowHold > 0) this.slowHold -= real; else this.slow = damp(this.slow, 1, 7, real);
     this.step(real * this.slow, real);
@@ -718,9 +804,9 @@ export class Game {
 
     // Camera.
     updateBend(travel, menu || this.state === 'outro' ? 0.35 : 1);
-    const inside = !menu && this.view === 'cockpit' && this.state !== 'outro' && this.state !== 'dying';
+    const inside = !menu && !this.photo && this.view === 'cockpit' && this.state !== 'outro' && this.state !== 'dying';
     this.rig.update(real, {
-      view: menu ? (this.screen === 'hangar' ? 'orbit' : 'pose') : this.state === 'outro' ? 'pose' : this.view,
+      view: menu ? (this.screen === 'hangar' ? 'orbit' : 'pose') : this.state === 'outro' ? 'pose' : this.photo ? 'photo' : this.view,
       pose: this.pose, x: body.x, y: body.y, vx: body.vx, vy: body.vy, speed: speedN, boost, time: this.clock, dragging: !!this.drag,
     });
     const cam = this.rig.cam;

@@ -11,9 +11,9 @@ export class FieldRenderer {
   constructor(scene, noise, shared) {
     // Hazards lean redder or whiter so they stand apart from each region.
     this.look = { uHue: { value: 0 }, uAccent: { value: new Color('#ffcf87') } };
-    this.strands = new StrandBatch(noise, this.look);
+    this.strands = new StrandBatch(shared, noise, this.look);
     this.glow = new GlowBatch(shared, this.look);
-    this.blobs = new BlobBatch(noise);
+    this.blobs = new BlobBatch(shared, noise);
     this.sprites = new SpriteBatch();
     this.curtains = new CurtainBatch(noise);
     const crystal = new OctahedronGeometry(0.42, 0);

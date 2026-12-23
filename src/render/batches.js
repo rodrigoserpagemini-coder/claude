@@ -76,30 +76,35 @@ const STRAND_LAYOUT = { iA: 4, iB: 4, iC: 4, iD: 4, iE: 4 };
 // Solid glowing tubes: the threads that make up arcs, filaments, rotors, jets
 // and rings.
 export class StrandBatch extends Batch {
-  constructor(noise, look, capacity = 420) {
-    const S = 40, K = 6;
+  constructor(shared, noise, look, capacity = 420) {
+    // Coiled threads need about a dozen rings per turn to read as curves. Slow
+    // machines draw the same tube through every other ring.
+    const S = 96, K = 6;
     const g = new InstancedBufferGeometry();
-    const pos = new Float32Array((S + 1) * K * 3), idx = [];
-    for (let i = 0; i <= S; i++) {
+    const pos = new Float32Array((S + 1) * K * 3), fine = [], coarse = [];
+    const wall = (list, i, step) => {
       for (let j = 0; j < K; j++) {
-        pos.set([i / S, (j / K) * Math.PI * 2, 0], (i * K + j) * 3);
-        if (i < S) {
-          const a = i * K + j, b = i * K + ((j + 1) % K), c = a + K, d = b + K;
-          idx.push(a, c, b, b, c, d);
-        }
+        const a = i * K + j, b = i * K + ((j + 1) % K), c = a + K * step, d = b + K * step;
+        list.push(a, c, b, b, c, d);
       }
+    };
+    for (let i = 0; i <= S; i++) {
+      for (let j = 0; j < K; j++) pos.set([i / S, (j / K) * Math.PI * 2, 0], (i * K + j) * 3);
+      if (i < S) wall(fine, i, 1);
+      if (i < S && i % 2 === 0) wall(coarse, i, 2);
     }
     g.setAttribute('position', new BufferAttribute(pos, 3));
-    g.setIndex(idx);
-    const uniforms = { uBend: bendUniform, uTime: { value: 0 }, tNoise: { value: noise }, uHue: look.uHue, uAccent: look.uAccent };
+    g.setIndex(fine);
+    const index = { fine: g.index, coarse: new BufferAttribute(new Uint16Array(coarse), 1) };
+    const uniforms = { ...shared, uBend: bendUniform, uTime: { value: 0 }, tNoise: { value: noise }, uHue: look.uHue, uAccent: look.uAccent };
     super(g, STRAND_LAYOUT, capacity, new ShaderMaterial({
       uniforms, side: DoubleSide,
       vertexShader: /* glsl */ `
         ${bendGLSL}
         ${curveGLSL}
         attribute vec4 iA, iB, iC, iD, iE;   // see push()
-        uniform float uTime, uHue;
-        varying vec3 vN, vV; varying vec4 vS; varying vec3 vTint;
+        uniform float uTime, uHue, uPxWorld;
+        varying vec3 vN, vV; varying vec4 vS, vTint;
         void main() {
           float t = position.x, ang = position.y;
           vec3 p, n, k; float len;
@@ -109,14 +114,16 @@ export class StrandBatch extends Batch {
           bool closed = iB.y < 0.5 && abs(iA.z) > 6.28;
           float wob = sin((closed ? t * 18.849556 : t * len * 1.1) + uTime * 2.3 + iB.z * 40.0) * 0.05;
           p += (cos(h) * n + sin(h) * k) * iC.x + n * wob;
-          // Far tubes are fattened slightly so they never fall below a pixel.
-          float far = 1.0 + max(-p.z - 70.0, 0.0) * 0.006;
           // root 1 grows from its base (jets); root 2 also thins at both ends.
           float taper = iE.w < 0.5 ? 1.0 : iE.w < 1.5 ? smoothstep(0.0, 0.5, t) : smoothstep(0.0, 0.2, t) * smoothstep(1.0, 0.8, t);
-          float r = iC.w * mix(iD.z, iD.w, t) * far * (iE.w > 1.5 ? 0.3 + 0.7 * taper : taper);
+          float r = iC.w * mix(iD.z, iD.w, t) * (iE.w > 1.5 ? 0.3 + 0.7 * taper : taper);
           float cold = iE.w > 1.5 ? 1.0 - taper : 0.0;           // thin ends glow like embers
           // Beams along the flight path slim down beside the camera.
           if (iB.y > 1.5) r *= smoothstep(-2.0, 16.0, length(p - cameraPosition));
+          // A tube thinner than a pixel would break up into dots. Far ones are
+          // held at that width; tapering ends are cut to a clean point instead.
+          float px = uPxWorld * length(p - cameraPosition);
+          r = taper < 0.99 && r < 0.45 * px ? 0.0 : max(r, 0.85 * px);
           vec3 nn = cos(ang) * n + sin(ang) * k;
           p = applyBend(p + nn * r);
           vN = nn; vV = cameraPosition - p;
@@ -124,30 +131,35 @@ export class StrandBatch extends Batch {
           // blowing the picture out to white.
           float near = smoothstep(1.0, 12.0, length(vV));
           vS = vec4(t * len, iB.z, iD.x + uHue * 0.5 - 0.34 * (1.0 - near) - 0.4 * cold, iD.y * (0.4 + 0.6 * near) * (1.0 - 0.9 * cold));
-          vTint = vec3(iE.z, 0.0, t);
+          vTint = vec4(iE.z, cos(ang), sin(ang), 1.0 - smoothstep(6.0, 45.0, length(vV)));
           gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
         }
       `,
       fragmentShader: /* glsl */ `
         ${rampGLSL}
         uniform sampler2D tNoise; uniform float uTime; uniform vec3 uAccent;
-        varying vec3 vN, vV; varying vec4 vS; varying vec3 vTint;
+        varying vec3 vN, vV; varying vec4 vS, vTint;
         void main() {
           float facing = abs(dot(normalize(vN), normalize(vV)));
           float flow = texture2D(tNoise, vec2(vS.x * 0.07 - uTime * 0.45, vS.y)).g;
-          float t = vS.z + 0.24 * facing + 0.34 * (flow - 0.45);
+          // Up close the surface resolves into fibres streaming along the tube.
+          float fibre = texture2D(tNoise, vec2(vS.x * 0.16 - uTime * 0.8 + vTint.z * 0.05, vTint.y * 0.13 + vS.y * 3.0)).g - 0.45;
+          float t = vS.z + 0.24 * facing + 0.34 * (flow - 0.45) + 0.6 * fibre * vTint.w;
           vec3 c = plasmaRamp(t);
           // tint > 0 swaps the plasma ramp: 1 mint, 2 blue, 3 the region's accent.
           if (vTint.x > 0.5) {
             vec3 cool = vTint.x < 1.5 ? vec3(0.10, 0.95, 0.52) : vTint.x < 2.5 ? vec3(0.16, 0.62, 1.0) : uAccent;
             c = mix(cool * 0.7, mix(cool, vec3(1.0), 0.7), smoothstep(0.55, 1.25, facing * 0.7 + flow * 0.6));
           }
-          gl_FragColor = vec4(c * vS.w * (0.35 + 0.95 * facing * facing + 0.5 * flow), 1.0);
+          gl_FragColor = vec4(c * vS.w * (0.35 + 0.95 * facing * facing + 0.5 * flow + fibre * vTint.w), 1.0);
         }
       `,
     }), 0);
     this.uniforms = uniforms;
+    this.index = index;
   }
+
+  setDetail(fine) { this.geometry.setIndex(fine ? this.index.fine : this.index.coarse); }
 
   // shape: [a0, a1, a2, a3], type 0 arc | 1 line | 2 lane
   push(type, a0, a1, a2, a3, z, { seed = 0, spin = 0, helix = 0, phase = 0, turns = 0, r = 0.1, hue = 0.5, gain = 1, r0 = 1, r1 = 1, cx = 0, cy = 0, tint = 0, root = 0 } = {}) {
@@ -243,11 +255,11 @@ export class GlowBatch extends Batch {
 
 // Plasmoids: churning balls of plasma, veined like tiny suns.
 export class BlobBatch extends Batch {
-  constructor(noise, capacity = 64) {
+  constructor(shared, noise, capacity = 64) {
     const ico = new IcosahedronGeometry(1, 6);
     const g = new InstancedBufferGeometry();
     g.setAttribute('position', ico.getAttribute('position'));
-    const uniforms = { uBend: bendUniform, uTime: { value: 0 }, tNoise: { value: noise } };
+    const uniforms = { ...shared, uBend: bendUniform, uTime: { value: 0 }, tNoise: { value: noise } };
     super(g, { iPos: 4, iLook: 4 }, capacity, new ShaderMaterial({
       uniforms, side: FrontSide,
       vertexShader: /* glsl */ `
@@ -255,8 +267,8 @@ export class BlobBatch extends Batch {
         ${simplexGLSL}
         attribute vec4 iPos;    // x, y, z, radius
         attribute vec4 iLook;   // seed, hue, gain, roughness
-        uniform float uTime;
-        varying vec3 vP, vV, vN; varying vec4 vL;
+        uniform float uTime, uPxWorld;
+        varying vec3 vP, vV, vN; varying vec4 vL; varying float vDetail;
         void main() {
           vec3 s = normalize(position);
           float a = uTime * (0.5 + 0.4 * fract(iLook.x * 7.0)) * (fract(iLook.x * 3.0) < 0.5 ? 1.0 : -1.0) + iLook.x * 20.0;
@@ -269,13 +281,15 @@ export class BlobBatch extends Batch {
           p = applyBend(p);
           vP = o; vN = s; vV = cameraPosition - p;
           vL = vec4(bump, iLook.y, iLook.z, iLook.x);
+          // Veins only show once the ball is big enough on screen to hold them.
+          vDetail = smoothstep(7.0, 30.0, iPos.w / (uPxWorld * length(vV)));
           gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
         }
       `,
       fragmentShader: /* glsl */ `
         ${rampGLSL}
         uniform sampler2D tNoise; uniform float uTime;
-        varying vec3 vP, vV, vN; varying vec4 vL;
+        varying vec3 vP, vV, vN; varying vec4 vL; varying float vDetail;
         void main() {
           vec3 w = vP * vP;
           vec2 drift = vec2(uTime * 0.05, vL.w);
@@ -283,7 +297,7 @@ export class BlobBatch extends Batch {
                   + texture2D(tNoise, vP.zx * 0.33 + drift).g * w.y
                   + texture2D(tNoise, vP.xy * 0.33 + drift).g * w.z;
           float facing = max(dot(normalize(vN), normalize(vV)), 0.0);
-          float hot = smoothstep(0.3, 0.95, v + vL.x * 0.28);
+          float hot = mix(0.74, smoothstep(0.3, 0.95, v + vL.x * 0.28), vDetail);
           vec3 c = plasmaRamp(vL.y - 0.2 + 0.62 * hot) * (0.3 + 1.9 * hot * hot);
           c += plasmaRamp(vL.y + 0.1) * pow(1.0 - facing, 2.5) * 1.4;
           gl_FragColor = vec4(c * vL.z, 1.0);

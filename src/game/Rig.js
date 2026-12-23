@@ -23,6 +23,7 @@ export class Rig {
     this.follow = { x: 0, y: 0 };
     this.boost = 0;
     this.orbit = { yaw: 0.7, pitch: 0.22, vy: 0, vp: 0 };
+    this.still = { yaw: 0.6, pitch: 0.2, dist: 6, vy: 0, vp: 0, d: 6 };
     this.calm = false;
   }
 
@@ -68,6 +69,17 @@ export class Rig {
       const shift = side.multiplyScalar(-lerp(1.55, 0, t)).add(up.multiplyScalar(-lerp(0, 2.35, t)));
       A.add(shift); B.add(shift);
       fov = 42;
+    } else if (s.view === 'photo') {
+      // Photo mode: circle the frozen ship, always from the side facing the Sun.
+      const o = this.still;
+      if (!s.dragging) { o.yaw += o.vy * dt; o.pitch += o.vp * dt; }
+      o.vy = damp(o.vy, 0, 3, dt); o.vp = damp(o.vp, 0, 4, dt);
+      o.yaw = clamp(o.yaw, -1.3, 1.3); o.pitch = clamp(o.pitch, -0.8, 1.1); o.dist = clamp(o.dist, 2.4, 16);
+      o.d = damp(o.d, o.dist, 8, dt);
+      const d = o.d * lerp(1, 1.35, t);
+      A.set(s.x + Math.sin(o.yaw) * Math.cos(o.pitch) * d, s.y + Math.sin(o.pitch) * d, Math.cos(o.yaw) * Math.cos(o.pitch) * d);
+      B.set(s.x, s.y, -0.6);
+      fov = 58;
     } else {
       const p = s.pose;                       // fixed poses used by menus
       A.fromArray(t > 0.5 ? p.tallAt ?? p.at : p.at); B.fromArray(t > 0.5 ? p.tallTo ?? p.to : p.to);

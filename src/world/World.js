@@ -10,8 +10,8 @@ import { Sky } from './Sky.js';
 // Owns everything that is not gameplay: sky, corridor and scenery.
 export class World {
   constructor(renderer, scene, { sunSize = 1024 } = {}) {
-    this.noise = bakeNoise(renderer);
-    this.sunMap = bakeSun(renderer, sunSize);
+    this.bakes = [bakeNoise(renderer), bakeSun(renderer, sunSize)];
+    [this.noise, this.sunMap] = this.bakes.map((b) => b.texture);
     this.atmos = new Atmosphere();
     // Uniforms every ribbon shader shares (world units per pixel, thinnest line).
     this.shared = { uPxWorld: { value: 0.001 }, uMinPx: { value: 1.25 } };

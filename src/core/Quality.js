@@ -49,6 +49,9 @@ export class Quality {
     this.apply(this.step);
   }
 
+  // A frozen scene can afford a finer picture than a moving one.
+  still(on) { this.apply(STEPS[on ? Math.min(this.index, 1) : this.index]); }
+
   // dt is the raw time between frames, in seconds.
   sample(dt) {
     if (this.mode !== 'auto' || dt > 0.4) return;

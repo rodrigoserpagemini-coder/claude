@@ -1,83 +1,112 @@
 # Mergulho Solar
 
-Jogo 3D em WebGL (three.js): você pilota uma sonda pelas quatro camadas da
-atmosfera do Sol (vento solar, coroa externa, coroa interna e cromosfera),
-desvia de arcos, filamentos, plasmoides e espículas, coleta criocélulas para
-resfriar o escudo térmico e tenta chegar mais perto da estrela do que a Parker
-Solar Probe (9,86 R☉ em dezembro de 2024).
+![A Ícaro-1 diante do Sol visto em 171 Å](public/capa.jpg)
 
-## Funções
+Jogo 3D no navegador, feito em three.js. Você pilota a Ícaro-1 pela coroa do
+Sol, desvia de laços, rotores, cortinas de plasma e erupções, e tenta chegar
+mais perto da estrela do que a Parker Solar Probe, que passou a 9,86 raios
+solares do centro do Sol em dezembro de 2024.
 
-- **Duas câmeras**: 3ª pessoa ou cabine em primeira pessoa (`C`). A cabine tem
-  moldura com LEDs, painel com três telas ao vivo (radar, telemetria e
-  sistemas com histórico de temperatura), vidro que carboniza com o calor e
-  trinca a cada impacto, retícula com marcador de trajetória e alarmes.
-- **Mapa do mergulho**: quatro regiões com visual e perigos próprios, mapa
-  lateral com a posição atual, a marca da Parker e o seu recorde.
-- **Radar** dos próximos 170 u, que fica vermelho quando algo está na sua linha.
-- **Impulso** (`Espaço`): 45% mais rápido e pontos em dobro, gasta energia e
-  aquece o escudo.
-- **Escudo magnético** (`E`): gasta 60% de energia e desvia impactos por 3,5 s.
-- **Ejeção de massa coronal**: tempestades periódicas de plasmoides.
-- **Diário de bordo** com as 5 melhores descidas (salvo no navegador).
-- Luz solar em múltiplos da Terra, raios de luz do Sol, zoom no impulso,
-  bloom HDR, FXAA e resolução dinâmica.
+**Jogar: https://rodrigoserpagemini-coder.github.io/claude/**
+
+## O que tem
+
+- **Oito missões**, do vento solar à superfície, com três estrelas cada.
+- **Mergulho livre** a partir de qualquer região já alcançada, e um **desafio
+  diário** com o mesmo percurso e a mesma nave para todo mundo.
+- **Hangar**: os dados enviados à Terra compram nove melhorias, e as conquistas
+  liberam pinturas.
+- **Cinco regiões**, cada uma na cor do filtro com que os observatórios solares
+  a enxergam: luz visível, 211 Å, 171 Å, 131 Å e 304 Å.
+- **Acontecimentos**: ejeções de massa coronal, erupções de classe X, cometas
+  para seguir e janelas de transmissão com a Terra.
+- **Duas câmeras**: externa e cabine em primeira pessoa, com radar, mostradores
+  e telas que funcionam de verdade.
+- **Modo foto** na pausa: a cena congela, a câmera gira livre e a imagem sai em
+  PNG.
+- **Trilha gerada na hora**, que muda de tom, ritmo e densidade conforme a
+  região e o perigo. Nenhum arquivo de áudio.
+- 20 conquistas, histórico dos mergulhos e progresso salvo no navegador.
+
+## Controles
+
+| | Teclado e mouse | Controle | Toque |
+|---|---|---|---|
+| Pilotar | mouse ou `W` `A` `S` `D` | analógico esquerdo | arrastar o dedo |
+| Acelerar | `Espaço` ou botão esquerdo | gatilho direito ou `A` | botão da seta |
+| Escudo magnético | `E` ou botão direito | `B` ou `LB` | botão do hexágono |
+| Pulso magnético | `Q` | `X` ou `RB` | botão das ondas |
+| Trocar de câmera | `C` | `Y` | botão da câmera |
+| Pausar | `Esc` ou `P` | `Start` | botão de pausa |
+| Tela cheia | `F` | | em Ajustes |
 
 ## Rodar
 
 ```bash
 npm install
-npm run dev            # servidor de desenvolvimento (Vite)
-npm run build          # build de produção em dist/
-npm run build:single   # um único HTML autocontido em dist-single/
+npm run dev            # servidor de desenvolvimento
+npm run build          # versão de produção em dist/
+npm run build:single   # tudo em um único HTML, em dist-single/
+npm run balance        # mede a dificuldade das missões com pilotos simulados
 ```
-
-Controles: mouse (posição absoluta), arrastar o dedo (relativo) ou WASD/setas.
-`Espaço`/`Shift` impulso, `E` escudo, `C` câmera, `Esc` ou `P` pausa. No
-celular, impulso e escudo têm botões na tela.
 
 ## Como funciona
 
-O túnel é reto no espaço da simulação. Um *bend* compartilhado desloca tudo o
-que está à frente da sonda por `curvatura × z²`, aplicado nos shaders (túnel,
-partículas) e em JS (obstáculos). Na tela isso vira um corredor sinuoso, mas as
-colisões continuam triviais: a sonda está em `z = 0`, onde o deslocamento é
-zero. Cada obstáculo é testado uma única vez, no instante em que cruza o plano
-da sonda, com uma função de distância 2D própria do tipo (arco de toro,
-segmento, esfera).
+**O corredor é reto.** Na simulação a nave fica em `z = 0` e o percurso anda até
+ela. Uma curvatura compartilhada (`core/bend.js`) desloca tudo o que está à
+frente por `c · z²`, nos shaders e no JS. Na tela o caminho serpenteia, mas as
+colisões continuam simples: cada obstáculo é testado uma vez, no plano da nave,
+com a sua própria função de distância em 2D.
+
+**As regras não conhecem o desenho.** `Dive`, `Field`, `Director` e `Events`
+rodam em Node, sem tela. É assim que `npm run balance` voa cada missão centenas
+de vezes com pilotos de quatro níveis de habilidade. O `Director` monta as ondas
+de obstáculos em torno de uma linha livre, então sempre existe uma saída.
+
+**Nada na imagem é sorteado por pixel.** Ruídos são assados em texturas ao abrir
+o jogo, e por isso a cena não tem granulado. O canal alfa do quadro marca o que é
+geometria sólida; o antisserrilhado age só ali, e estrelas e linhas finas, que já
+nascem suaves, ficam intactas.
+
+**A cabine é desenhada por último**, em uma cena própria e na resolução cheia da
+tela. Os instrumentos ficam nítidos mesmo quando o mundo é desenhado menor para
+manter a fluidez, e nada é desenhado sobre o vidro.
+
+**A qualidade se ajusta sozinha** em sete degraus. Se baixar dois degraus não
+render nada (tela de 30 Hz, economia de bateria), ela volta e fica como estava.
 
 ```
 src/
-  config.js              escala, ritmo, calor, energia, regiões (mapa) e dados da Parker
-  main.js                entrada: checa WebGL e inicia o jogo
-  core/
-    bend.js              curvatura compartilhada (uniform + GLSL + JS)
-    Input.js             mouse absoluto, toque relativo, teclado
-    Audio.js             trilha e efeitos sintetizados com Web Audio (sem arquivos)
-    math.js              damp, sorteio ponderado, distância a segmento
+  config.js            escala, ritmo, calor, energia e as cinco regiões
+  core/                curvatura, controles, qualidade automática, matemática
+  render/
+    Pipeline.js        HDR, brilho, reflexos, ondas de choque, antisserrilhado
+    batches.js         plasma: tubos, cordões, bolhas, halos e frentes, em lotes
+    bake.js            texturas de ruído e do Sol, geradas ao abrir
   world/
-    Tunnel.js            corredor em GLSL com um padrão por região + véus de plasma
-    Streaks.js           vento solar em GPU (sem upload por quadro)
-    SunCore.js           fotosfera com granulação e escurecimento de limbo
+    Sky.js             Sol, coroa e Via Láctea
+    FieldLines.js      linhas de campo magnético
+    Scenery.js         laços da coroa, espículas, partículas e estrelas
+    Atmosphere.js      transição de cor e luz entre regiões
   game/
-    Game.js              estados, loop, câmeras, habilidades, tempestades, diário
-    Cockpit.js           cabine em 1ª pessoa, telas em canvas, vidro com trincas
-    Field.js             ondas por região, obstáculos, coletáveis, colisão
-    Probe.js             sonda inspirada na Parker (escudo hexagonal, painéis)
-  fx/
-    PostFX.js            bloom, raios de sol, zoom, aberração, calor, alarme, FXAA
-    Sparks.js            partículas em pool (exaustão, rasantes, explosão)
-    plasmaMaterial.js    shader de plasma com deslocamento por ruído + halo
-    noise.glsl.js        simplex 3D, fbm e rampa de cor de corpo negro
-  ui/HUD.js              telemetria, mapa do mergulho e alertas no DOM
-  ui/Radar.js            radar em canvas 2D, usado no HUD e na cabine
+    Dive.js            um mergulho: calor, energia, pontos, vitória e derrota
+    Field.js           obstáculos e itens, com colisão e desenho
+    Director.js        compõe o percurso
+    Events.js          ejeções, erupções, cometas e transmissões
+    campaign.js        missões, melhorias, conquistas, pinturas, desafio diário
+    Cockpit.js         a cabine
+    Ship.js            a nave
+    Rig.js             câmeras
+    Game.js            liga tudo: estados, eventos, efeitos
+  audio/               síntese, trilha e efeitos em Web Audio
+  ui/                  HUD, radar e menus
+scripts/
+  balance.mjs          pilotos simulados
+  build-single.mjs     versão em um único arquivo
 ```
 
-A resolução se ajusta sozinha (entre 0,5× e 2× o pixel ratio) para manter
-cerca de 60 fps em qualquer GPU.
+## Publicar
 
-## Publicar no GitHub Pages
-
-O workflow `.github/workflows/deploy.yml` publica `dist/` a cada push na
-`main` ou no branch de trabalho, em
-https://rodrigoserpagemini-coder.github.io/claude/.
+`.github/workflows/deploy.yml` publica `dist/` no GitHub Pages a cada push na
+`main` ou no branch de trabalho. Commits com `[skip ci]` na mensagem não
+publicam.

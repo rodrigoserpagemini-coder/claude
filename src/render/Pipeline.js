@@ -119,15 +119,17 @@ export class Pipeline {
         uniform float uAspect, uTime, uExposure, uBloom, uFXAA, uSharp, uAberration, uVignette, uHaze, uFade;
         varying vec2 vUv; varying vec3 vGlare;
 
-        vec3 tex(vec2 p) { return texture2D(tScene, p).rgb; }
+        // Explicit level of detail, so branches below are real branches everywhere.
+        vec4 raw(vec2 p) { return textureLod(tScene, p, 0.0); }
+        vec3 tex(vec2 p) { return textureLod(tScene, p, 0.0).rgb; }
         float luma(vec3 c) { return dot(c / (1.0 + max(c.r, max(c.g, c.b))), vec3(0.299, 0.587, 0.114)); }
 
         // Compact FXAA, judged on tone-mapped brightness so HDR edges count. It
         // only touches the outline of solid geometry, marked in the alpha channel.
         vec3 sceneAA(vec2 p) {
-          vec4 M = texture2D(tScene, p);
-          vec4 A = texture2D(tScene, p + vec2(-1.0, 1.0) * uTexel), B = texture2D(tScene, p + uTexel);
-          vec4 C = texture2D(tScene, p - uTexel), D = texture2D(tScene, p + vec2(1.0, -1.0) * uTexel);
+          vec4 M = raw(p);
+          vec4 A = raw(p + vec2(-1.0, 1.0) * uTexel), B = raw(p + uTexel);
+          vec4 C = raw(p - uTexel), D = raw(p + vec2(1.0, -1.0) * uTexel);
           vec3 m = M.rgb;
           float lm = luma(m), a = luma(A.rgb), b = luma(B.rgb), c = luma(C.rgb), d = luma(D.rgb);
           float lo = min(lm, min(min(a, b), min(c, d))), hi = max(lm, max(max(a, b), max(c, d)));
@@ -173,7 +175,7 @@ export class Pipeline {
 
           // Heat haze: slow, smooth refraction, strongest at the frame's edge.
           if (uHaze > 0.002) {
-            vec2 h = texture2D(tNoise, vUv * asp * 0.55 + vec2(0.0, -uTime * 0.09)).ra - 0.5;
+            vec2 h = textureLod(tNoise, vUv * asp * 0.55 + vec2(0.0, -uTime * 0.09), 0.0).ra - 0.5;
             uv += h * uHaze * 0.011 * smoothstep(0.12, 0.75, r);
           }
 
@@ -269,6 +271,17 @@ export class Pipeline {
     this.tri.material = mat;
     this.renderer.setRenderTarget(target);
     this.renderer.render(this.scene, this.cam);
+  }
+
+  // Issue every pass's shader ahead of time, for the target it will draw to.
+  compile() {
+    const r = this.renderer;
+    for (const [mat, target] of [[this.compositeMat, null], [this.downMat, this.mips[0]], [this.upMat, this.mips[0]]]) {
+      this.tri.material = mat;
+      r.setRenderTarget(target);
+      r.compile(this.scene, this.cam);
+    }
+    r.setRenderTarget(null);
   }
 
   render(scene, camera, overlays = []) {

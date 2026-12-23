@@ -4,6 +4,7 @@ import {
   ShaderMaterial, Shape, SphereGeometry, SRGBColorSpace, TorusGeometry, Vector2, Vector3,
 } from 'three';
 import { LIGHT } from '../render/blend.js';
+import { softenGlare } from '../render/lit.js';
 import { ribbonEdgeGLSL, ribbonGLSL } from '../render/glsl.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Rng, TAU, clamp, damp, lerp } from '../core/math.js';
@@ -133,6 +134,7 @@ export class Ship {
       lampL: new MeshStandardMaterial({ color: '#000', emissive: '#ff2f2f', emissiveIntensity: 5 }),
       lampR: new MeshStandardMaterial({ color: '#000', emissive: '#3dff8a', emissiveIntensity: 4 }),
     };
+    softenGlare(Object.values(this.mats));
     const m = this.mats;
     const add = (geos, mat) => {
       const list = (Array.isArray(geos) ? geos : [geos]).map((g) => {
@@ -166,7 +168,7 @@ export class Ship {
     const struts = [];
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * TAU + Math.PI / 6;
-      struts.push(rod(new Vector3(Math.cos(a) * 0.1, Math.sin(a) * 0.08, -0.86), new Vector3(Math.cos(a) * 0.5, Math.sin(a) * 0.5, -1.17), 0.012));
+      struts.push(rod(new Vector3(Math.cos(a) * 0.1, Math.sin(a) * 0.08, -0.86), new Vector3(Math.cos(a) * 0.5, Math.sin(a) * 0.5, -1.17), 0.016));
     }
     add(struts, m.gold);
 
@@ -213,9 +215,9 @@ export class Ship {
       lamps[s < 0 ? 0 : 1].push(move(new SphereGeometry(0.018, 8, 6), s * 1.19, 0.1, 0.44));
     }
     add(dark, m.dark);
-    steel.push(rod(new Vector3(0, 0.08, 0.95), new Vector3(0, 0.16, 1.75), 0.009));
+    steel.push(rod(new Vector3(0, 0.08, 0.95), new Vector3(0, 0.16, 1.75), 0.014));
     add(steel, m.steel);
-    add([move(new SphereGeometry(0.03, 10, 8), 0, 0.165, 1.77), rod(new Vector3(0, 0.2, 0.3), new Vector3(0, 0.42, 0.42), 0.007), move(new SphereGeometry(0.016, 8, 6), 0, 0.43, 0.425)], m.gold);
+    add([move(new SphereGeometry(0.03, 10, 8), 0, 0.165, 1.77), rod(new Vector3(0, 0.2, 0.3), new Vector3(0, 0.42, 0.42), 0.012), move(new SphereGeometry(0.016, 8, 6), 0, 0.43, 0.425)], m.gold);
     add(lamps[0], m.lampL); add(lamps[1], m.lampR);
     add(this.nozzles.map((n) => move(new CylinderGeometry(0.088, 0.088, 0.02, 20).rotateX(Math.PI / 2), n.x, n.y, 0.93)), m.nozzle);
 
@@ -224,7 +226,7 @@ export class Ship {
     for (let i = 0; i < 4; i++) {
       const a = Math.PI / 4 + (i * Math.PI) / 2, c = Math.cos(a), s = Math.sin(a);
       const b = new Vector3(c * 1.02, s * 1.02, -1.62);
-      whips.push(rod(new Vector3(c * 0.42, s * 0.42, -1.05), b, 0.007, 5));
+      whips.push(rod(new Vector3(c * 0.42, s * 0.42, -1.05), b, 0.013, 5));
       tips.push(move(new SphereGeometry(0.022, 8, 6), b.x, b.y, b.z));
     }
     add(whips, m.steel); add(tips, m.tip);

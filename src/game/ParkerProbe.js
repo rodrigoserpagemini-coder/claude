@@ -2,6 +2,7 @@ import { BoxGeometry, ConeGeometry, CylinderGeometry, Group, Mesh, MeshStandardM
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { distForRadii, SUN } from '../config.js';
 import { clamp01, lerp, smoothstep } from '../core/math.js';
+import { softenGlare } from '../render/lit.js';
 
 const join = (list) => mergeGeometries(list.map((g) => (g.index ? g.toNonIndexed() : g)));
 
@@ -15,6 +16,7 @@ export class ParkerProbe {
     const foil = new MeshStandardMaterial({ color: '#b98a3a', roughness: 0.4, metalness: 0.9 });
     const dark = new MeshStandardMaterial({ color: '#20222a', roughness: 0.45, metalness: 0.6 });
     const cell = new MeshStandardMaterial({ color: '#1d2f66', roughness: 0.3, metalness: 0.5, emissive: '#0a1536' });
+    softenGlare([white, foil, dark, cell]);
     const add = (list, mat) => this.group.add(new Mesh(join(list), mat));
     // White ceramic heat shield, hexagonal bus, truss, radiators, arrays.
     const plate = new CylinderGeometry(0.62, 0.58, 0.07, 28); plate.rotateX(Math.PI / 2); plate.translate(0, 0, -0.75);
