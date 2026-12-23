@@ -1,616 +1,862 @@
 import {
-  ACESFilmicToneMapping, Color, DirectionalLight, HemisphereLight, PerspectiveCamera,
-  Scene, Vector2, Vector3, WebGLRenderer,
+  ACESFilmicToneMapping, Color, DirectionalLight, HemisphereLight, Mesh, PCFShadowMap, PMREMGenerator, Scene, Vector3, WebGLRenderer,
 } from 'three';
-import {
-  ENERGY, HEAT, PACE, SUN, ZONES, depthAt, radiiAt, sunlightAt, zoneIndex, zoneWeights,
-} from '../config.js';
-import { Audio } from '../core/Audio.js';
-import { bendOffset, bendUniform, updateBend } from '../core/bend.js';
+import { Audio } from '../audio/Audio.js';
+import { DATA, ENERGY, SUN, WORLD, ZONES, baseSpeedAt, depthAt, distForRadii, sunlightAt, zoneIndex } from '../config.js';
 import { Input } from '../core/Input.js';
-import { clamp, damp, rand } from '../core/math.js';
-import { PostFX } from '../fx/PostFX.js';
+import { Quality } from '../core/Quality.js';
+import { updateBend } from '../core/bend.js';
+import { TAU, clamp, clamp01, damp, lerp, smoothstep } from '../core/math.js';
 import { Sparks } from '../fx/Sparks.js';
-import { HUD, fmt } from '../ui/HUD.js';
-import { Streaks } from '../world/Streaks.js';
-import { SunCore } from '../world/SunCore.js';
-import { Tunnel } from '../world/Tunnel.js';
+import { Pipeline } from '../render/Pipeline.js';
+import { $, fmt } from '../ui/dom.js';
+import { HUD } from '../ui/hud.js';
+import { Menus } from '../ui/menus.js';
+import { World } from '../world/World.js';
+import { ACHIEVEMENTS, LIVERIES, MISSIONS, STAR_REWARD, UPGRADES, dailyFor, loadoutFor } from './campaign.js';
 import { Cockpit } from './Cockpit.js';
-import { Field } from './Field.js';
-import { Probe } from './Probe.js';
+import { Dive } from './Dive.js';
+import { FieldRenderer, Field } from './Field.js';
+import { ParkerProbe } from './ParkerProbe.js';
+import { Rig } from './Rig.js';
+import { Save } from './Save.js';
+import { Ship } from './Ship.js';
 
-const $ = (id) => document.getElementById(id);
-const LOG_KEY = 'mergulho-solar:log';
-const VIEW_KEY = 'mergulho-solar:view';
-const thrusterLocal = [new Vector3(-0.22, -0.1, 0.7), new Vector3(0.22, -0.1, 0.7)];
-const tmpV = new Vector3();
-const sunUv = new Vector2();
-
-const store = {
-  get(key, fallback) {
-    try { const v = localStorage.getItem(key); return v == null ? fallback : JSON.parse(v); } catch { return fallback; }
-  },
-  set(key, value) {
-    try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage unavailable */ }
-  },
+// Where the camera sits and how the Sun is placed behind each menu. `tall`
+// variants serve portrait screens, where text sits below the picture.
+const POSES = {
+  title: { at: [-2.5, 0.75, 5.2], to: [0.9, 0.35, -6], fov: 48, yaw: 0.3, lift: -0.02, tallAt: [-0.4, 0.4, 7.4], tallTo: [0, -1.9, -4], tallFov: 58, tallYaw: 0.02 },
+  plan: { at: [-3.4, 1.5, 7], to: [0.6, 0.2, -8], fov: 46, yaw: 0.34, lift: 0, tallAt: [0, 0.9, 9], tallTo: [0, -3.4, -6], tallFov: 62, tallYaw: 0 },
+  records: { at: [-6, 2.2, 6], to: [-2, 1, -8], fov: 46, yaw: 0.42, lift: 0.02, tallAt: [0, 1.4, 10], tallTo: [0, -5, -6], tallFov: 62, tallYaw: 0 },
+  results: { at: [-2.9, 1.1, 5], to: [1.0, 0.1, -5], fov: 48, yaw: 0.32, lift: 0, tallAt: [-0.3, 0.6, 7.6], tallTo: [0, -2.6, -4], tallFov: 60, tallYaw: 0 },
+  intro: { at: [2.7, 0.5, -3.4], to: [-0.3, 0.1, 0.2], fov: 44 },
+  outro: { at: [-3.6, 0.7, 1.6], to: [0.4, 0.1, -1.4], fov: 46, tallAt: [-3.4, 1, 3.4], tallTo: [0, 0, -1], tallFov: 58 },
 };
-
-function freshRun() {
-  return {
-    dist: 0, heat: HEAT.start, energy: ENERGY.start, score: 0, combo: 1,
-    grazes: 0, cells: 0, storms: 0, maxSpeed: 0, minRadii: SUN.startRadii, time: 0,
-    invuln: 0, shieldT: 0, zone: 0, passedParker: false, beatParkerSpeed: false,
-    storm: 'idle', stormT: 0, nextStorm: 42,
-  };
-}
+const TOUR = [7, 17, 11, 3.7, 1.7];        // the title screen drifts through the regions
+const V = new Vector3();
+const ORDINAL = ['primeira', 'segunda', 'terceira', 'quarta', 'quinta', 'sexta', 'sétima', 'oitava'];
 
 export class Game {
-  constructor() {
-    this.canvas = $('scene');
-    this.renderer = new WebGLRenderer({ canvas: this.canvas, antialias: false, powerPreference: 'high-performance' });
-    this.renderer.toneMapping = ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.95;
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.save = new Save();
+    const r = (this.renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' }));
+    r.toneMapping = ACESFilmicToneMapping;
+    r.shadowMap.enabled = true;
+    r.shadowMap.type = PCFShadowMap;
+    r.info.autoReset = true;
 
     this.scene = new Scene();
-    this.scene.background = new Color('#0b0507');
-    this.camera = new PerspectiveCamera(70, 1, 0.04, 420);
-    this.camera.position.set(0, 1.1, 5.2);
-    this.scene.add(this.camera);
-
-    this.scene.add(new HemisphereLight('#ffb27a', '#3a0b0b', 1.3));
-    const sunLight = new DirectionalLight('#ffd9a8', 2.6);
-    sunLight.position.set(0.4, 2, -10);
-    const rim = new DirectionalLight('#ff4d1f', 1.6);
-    rim.position.set(0, 4, 6);
-    this.scene.add(sunLight, rim);
-
-    this.tunnel = new Tunnel(this.scene);
-    this.streaks = new Streaks(this.scene);
-    this.sun = new SunCore(this.scene);
-    this.probe = new Probe(this.scene);
+    this.world = new World(r, this.scene, {});
+    this.pipe = new Pipeline(r, this.world.noise);
+    this.batches = new FieldRenderer(this.scene, this.world.noise, this.world.shared);
+    this.ship = new Ship(this.scene, this.world.noise);
+    this.parker = new ParkerProbe(this.scene);
     this.sparks = new Sparks(this.scene);
-    this.cockpit = new Cockpit(this.camera);
-    this.field = new Field(this.scene, {
-      onHit: (it) => this.onHit(it),
-      onGraze: (it) => this.onGraze(it),
-      onCollect: (it) => this.onCollect(it),
-      onEnergy: (it) => this.onEnergy(it),
-    });
-    this.post = new PostFX(this.renderer, this.scene, this.camera);
+    this.cockpit = new Cockpit();
+    this.key = new DirectionalLight('#fff', 6);
+    this.fill = new HemisphereLight('#fff', '#fff', 2.2);
+    this.rear = new DirectionalLight('#fff', 0.9);
+    this.rear.position.set(-2, 5, 8);
+    this.scene.add(this.key, this.fill, this.rear);
+    this.rig = new Rig();
+    this.bakeEnvironments();
+
     this.audio = new Audio();
-    this.input = new Input(this.canvas);
-    this.input.onPause = () => this.togglePause();
-    this.input.onShield = () => this.activateShield();
-    this.input.onCamera = () => this.setView(this.view === 'chase' ? 'cockpit' : 'chase');
+    this.input = new Input(canvas);
+    this.dive = new Dive((k, a, b) => this.on(k, a, b));
     this.hud = new HUD();
 
-    this.state = 'title';
-    this.run = freshRun();
-    this.time = 0;
-    this.travel = 0;            // world travel, drives visuals continuously
-    this.speed = PACE.startSpeed;
-    this.boostMult = 1;
-    this.boosting = false;
-    this.timeScale = 1;
-    this.shake = 0;
-    this.flash = 0;
-    this.fovKick = 0;
-    this.stormLevel = 0;
-    this.zoneW = [1, 0, 0, 0];
-    this.prevV = [0, 0];
-    this.accel = [0, 0];
-    this.log = store.get(LOG_KEY, []);
-    this.coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+    this.state = 'menu';
+    this.screen = 'title';
+    this.pose = POSES.title;
+    this.menuRadii = this.menuGoal = TOUR[0];
+    this.tour = 0;
+    this.travel = 0;
+    this.clock = 0;
+    this.slow = 1;
+    this.view = this.save.data.settings.view;
+    this.idle = { x: 0, y: 0, vx: 0, vy: 0 };
+    this.fx = { flash: 0, edge: 0, haze: 0, fade: 0, aberration: 0, exposure: 1 };
+    this.accent = new Color(ZONES[0].ui);
+    this.hudState = {};
+    this.touchDevice = matchMedia('(hover: none) and (pointer: coarse)').matches;
 
-    this.maxPixelRatio = Math.min(window.devicePixelRatio || 1, 2);
-    this.pixelRatio = Math.min(this.maxPixelRatio, 1.5);
-    this.perf = { acc: 0, frames: 0 };
-
-    this.bindUI();
-    this.setView(store.get(VIEW_KEY, 'chase'), true);
-    this.renderLog();
+    this.quality = new Quality(r.getContext(), (q) => this.applyQuality(q));
+    this.quality.set(this.save.data.settings.quality);
+    this.menus = new Menus(this);
+    this.bind();
+    this.applySettings();
+    this.applyLivery();
     this.resize();
+    this.rig.glide(0);
+    this.menus.show('title');
+    this.warm();
+    this.last = performance.now();
+    r.setAnimationLoop(() => this.frame());
+  }
+
+  // --- setup ----------------------------------------------------------------------
+
+  // One reflection map per region, rendered from the sky itself.
+  bakeEnvironments() {
+    const pm = new PMREMGenerator(this.renderer), sc = new Scene();
+    const sky = new Mesh(this.world.sky.mesh.geometry, this.world.sky.mesh.material);
+    sky.frustumCulled = false;
+    sc.add(sky);
+    this.envs = ZONES.map((z, i) => {
+      const next = ZONES[i + 1]?.from ?? 1.2;
+      this.world.update(0.016, { time: 0, travel: 0, step: 0, speed: 0, zone: i, radii: lerp(z.from, next, 0.5), snap: true });
+      return pm.fromScene(sc, 0, 0.1, 100).texture;
+    });
+    pm.dispose();
+  }
+
+  useEnvironment(zone) {
+    if (this.envZone === zone) return;
+    this.envZone = zone;
+    this.ship.setEnvironment(this.envs[zone], 1);
+    this.cockpit.setEnvironment(this.envs[zone], 0.7);
+    this.parker.setEnvironment(this.envs[zone]);
+  }
+
+  // Compile every shader up front, for the target each will be drawn to.
+  warm() {
+    this.useEnvironment(2);
+    const r = this.renderer;
+    r.setRenderTarget(this.pipe.target);
+    r.compile(this.scene, this.rig.cam);
+    r.setRenderTarget(null);
+    r.compile(this.cockpit.scene, this.cockpit.camera);
+  }
+
+  bind() {
+    const i = this.input;
+    i.on = {
+      shield: () => this.state === 'dive' && this.dive.raiseShield(),
+      pulse: () => this.state === 'dive' && this.dive.firePulse(),
+      camera: () => this.toggleView(),
+      mute: () => this.toggleMute(),
+      pause: () => { if (this.state === 'dive') this.pause(); else if (this.state === 'paused') this.menus.back(); else this.menus.back(); },
+      nav: (x, y) => this.menus.nav(x, y),
+      confirm: () => this.menus.confirm(),
+      back: () => this.menus.back(),
+    };
+    i.bindTouch({ boost: $('t-boost'), shield: $('t-shield'), pulse: $('t-pulse') });
+    $('b-pause').addEventListener('click', () => this.pause());
+    $('b-camera').addEventListener('click', () => this.toggleView());
     window.addEventListener('resize', () => this.resize());
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden && this.state === 'playing') this.togglePause();
+      if (document.hidden) { if (this.state === 'dive') this.pause(); this.audio.suspend(); } else this.audio.resume();
+      this.last = performance.now();
     });
-
-    this.field.reset(this.travel + 40);
-    this.last = performance.now();
-    this.renderer.setAnimationLoop(() => this.frame());
+    const unlock = () => this.audio.start();
+    window.addEventListener('pointerdown', unlock);
+    window.addEventListener('keydown', unlock);
+    // Drag to turn the ship in the hangar.
+    this.drag = null;
+    this.canvas.addEventListener('pointerdown', (e) => { if (this.screen === 'hangar') this.drag = { x: e.clientX, y: e.clientY }; });
+    window.addEventListener('pointermove', (e) => {
+      if (!this.drag) return;
+      const o = this.rig.orbit, dx = e.clientX - this.drag.x, dy = e.clientY - this.drag.y;
+      o.yaw -= dx * 0.008; o.pitch += dy * 0.006; o.vy = -dx * 0.3; o.vp = dy * 0.12;
+      this.drag = { x: e.clientX, y: e.clientY };
+    });
+    window.addEventListener('pointerup', () => { this.drag = null; });
   }
 
-  // --- UI wiring ------------------------------------------------------------
-
-  bindUI() {
-    this.screens = { title: $('screen-title'), pause: $('screen-pause'), over: $('screen-over') };
-    $('btn-start').addEventListener('click', () => this.start());
-    $('btn-retry').addEventListener('click', () => this.start());
-    $('btn-menu').addEventListener('click', () => this.toTitle());
-    $('btn-resume').addEventListener('click', () => this.togglePause());
-    $('btn-quit').addEventListener('click', () => this.toTitle());
-    this.pauseBtn = $('btn-pause');
-    this.pauseBtn.addEventListener('click', () => this.togglePause());
-    this.cameraBtn = $('btn-camera');
-    this.cameraBtn.addEventListener('click', () => this.setView(this.view === 'chase' ? 'cockpit' : 'chase'));
-    for (const chip of document.querySelectorAll('.view-pick .chip')) {
-      chip.addEventListener('click', () => this.setView(chip.dataset.view));
-    }
-    const sound = $('btn-sound');
-    sound.addEventListener('click', () => {
-      this.audio.start();
-      this.audio.setMuted(!this.audio.muted);
-      sound.textContent = this.audio.muted ? 'Som desligado' : 'Som ligado';
-      sound.setAttribute('aria-pressed', String(!this.audio.muted));
-    });
-    this.touch = $('touch-controls');
-    this.shieldBtn = $('btn-shieldx');
-    this.input.bindTouchButtons($('btn-boost'), this.shieldBtn);
-  }
-
-  setView(view, silent = false) {
-    this.view = view === 'cockpit' ? 'cockpit' : 'chase';
-    const cockpit = this.view === 'cockpit';
-    this.cockpit.setVisible(cockpit);
-    this.hud.setCockpit(cockpit);
-    this.cameraBtn.textContent = cockpit ? '3ª pessoa' : 'Cabine';
-    for (const chip of document.querySelectorAll('.view-pick .chip')) {
-      chip.setAttribute('aria-checked', String(chip.dataset.view === this.view));
-    }
-    if (!silent) store.set(VIEW_KEY, this.view);
+  applyQuality(q) {
+    this.q = q;
+    this.pipe.configure({ samples: q.samples, levels: q.levels });
+    this.world.setDensity(q.density);
+    this.batches.threads = q.threads;
+    this.sparks.amount = q.sparks;
+    this.cockpit.setShadows(q.shadows);
     this.resize();
   }
 
-  showScreen(name) {
-    for (const [k, el] of Object.entries(this.screens)) el.hidden = k !== name;
+  applySettings() {
+    const s = this.save.data.settings;
+    this.input.sens = s.sens; this.input.invertY = s.invertY;
+    this.rig.calm = s.calm;
+    this.audio.setVolumes(s.muted ? 0 : s.music, s.muted ? 0 : s.sfx);
+    this.audio.voiceOn = s.voice && !s.muted;
+    this.save.write();
   }
 
-  bestRadii() {
-    return this.log.length ? Math.min(...this.log.map((r) => r.radii)) : null;
+  applyLivery() {
+    const l = LIVERIES.find((x) => x.id === this.save.data.livery) ?? LIVERIES[0];
+    this.ship.setLivery(l);
+    this.cockpit.setLivery(l);
   }
-
-  renderLog() {
-    const best = this.log[0];
-    $('best-line').textContent = best
-      ? `Seu recorde: ${fmt.int(best.score)} pontos · menor distância ${fmt.radii(this.bestRadii())} R☉`
-      : 'Meta: passar de 9,86 R☉ sem romper o escudo.';
-    this.hud.setBest(this.bestRadii());
-    const list = $('log-list');
-    list.replaceChildren(...this.log.map((r) => {
-      const li = document.createElement('li');
-      const date = new Date(r.date).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' });
-      li.innerHTML = `<span><b>${fmt.int(r.score)}</b> pts · ${ZONES[r.zone]?.name ?? ''}</span><span>${fmt.radii(r.radii)} R☉</span><span class="log-date">${date}</span>`;
-      return li;
-    }));
-    $('log').hidden = this.log.length === 0;
-  }
-
-  start() {
-    this.audio.start();
-    document.activeElement?.blur?.();
-    this.run = freshRun();
-    this.speed = PACE.startSpeed;
-    this.boostMult = 1;
-    this.timeScale = 1;
-    this.flash = 0;
-    this.shake = 0;
-    this.stormLevel = 0;
-    this.field.reset(this.travel + 70);
-    this.sparks.clear();
-    this.probe.reset();
-    this.input.reset();
-    this.cockpit.repair();
-    this.hud.clearToasts();
-    this.hud.show(true);
-    this.pauseBtn.hidden = false;
-    this.touch.hidden = !this.coarse;
-    this.showScreen(null);
-    this.state = 'playing';
-    this.hud.toast(ZONES[0].name, 'zone', 3400, ZONES[0].note);
-  }
-
-  toTitle() {
-    this.state = 'title';
-    this.timeScale = 1;
-    this.run = freshRun();
-    this.speed = PACE.startSpeed;
-    this.boostMult = 1;
-    this.probe.reset();
-    this.field.reset(this.travel + 40);
-    this.hud.show(false);
-    this.pauseBtn.hidden = true;
-    this.touch.hidden = true;
-    this.renderLog();
-    this.showScreen('title');
-  }
-
-  togglePause() {
-    if (this.state === 'playing') {
-      this.state = 'paused';
-      this.showScreen('pause');
-      this.pauseBtn.textContent = 'Continuar';
-      this.audio.ctx?.suspend();
-    } else if (this.state === 'paused') {
-      this.state = 'playing';
-      this.showScreen(null);
-      this.pauseBtn.textContent = 'Pausar';
-      this.audio.ctx?.resume();
-      this.last = performance.now();
-    }
-  }
-
-  // --- abilities ------------------------------------------------------------
-
-  activateShield() {
-    const r = this.run;
-    if (this.state !== 'playing' || r.shieldT > 0) return;
-    if (r.energy < ENERGY.shieldCost) {
-      this.hud.toast('Energia insuficiente', 'hit', 900);
-      return;
-    }
-    r.energy -= ENERGY.shieldCost;
-    r.shieldT = ENERGY.shieldTime;
-    this.audio.shield();
-    this.hud.toast('Escudo magnético', 'deflect', 1100);
-  }
-
-  // --- field events ------------------------------------------------------------
-
-  onHit() {
-    const r = this.run;
-    if (this.state !== 'playing') return;
-    if (r.shieldT > 0) {
-      this.audio.deflect();
-      this.shake = Math.max(this.shake, 0.25);
-      this.sparks.burst(this.probe.x, this.probe.y, -1.2, 70, { color: '#5cf2ff', speed: 12, life: 0.6, size: 36, boost: 3 });
-      this.hud.toast('Desviado', 'deflect', 800);
-      return;
-    }
-    if (r.invuln > 0) return;
-    r.heat += HEAT.hit;
-    r.combo = 1;
-    r.invuln = 1.3;
-    this.shake = 0.7;
-    this.flash = 0.9;
-    this.fovKick = -6;
-    this.audio.hit();
-    this.cockpit.crack();
-    this.sparks.burst(this.probe.x, this.probe.y, -0.4, 90, { color: '#ff7a2e', speed: 11, life: 0.8, size: 46, boost: 3 });
-    this.hud.toast('Impacto · +30% calor', 'hit');
-  }
-
-  onGraze() {
-    const r = this.run;
-    r.grazes++;
-    r.combo = Math.min(r.combo + 1, 12);
-    r.energy = Math.min(100, r.energy + ENERGY.graze);
-    const pts = 150 * r.combo;
-    r.score += pts;
-    this.shake = Math.max(this.shake, 0.18);
-    this.audio.graze();
-    this.sparks.burst(this.probe.x, this.probe.y, -0.6, 26, { color: '#ffc857', speed: 6, life: 0.5, size: 26, boost: 2.5 });
-    this.hud.toast(`Rasante +${fmt.int(pts)}`, 'graze');
-  }
-
-  onCollect(it) {
-    const r = this.run;
-    r.cells++;
-    r.heat = Math.max(0, r.heat - HEAT.coolant);
-    r.combo = Math.min(r.combo + 1, 12);
-    const pts = 250 * r.combo;
-    r.score += pts;
-    this.audio.collect(r.combo);
-    this.sparks.burst(it.x, it.y, -0.3, 60, { color: '#5cf2ff', speed: 7, life: 0.7, size: 34, boost: 3 });
-    this.hud.toast(`Criocélula −22% · +${fmt.int(pts)}`, 'coolant');
-  }
-
-  onEnergy(it) {
-    const r = this.run;
-    r.energy = Math.min(100, r.energy + ENERGY.cell);
-    r.score += 200;
-    this.audio.energy();
-    this.sparks.burst(it.x, it.y, -0.3, 60, { color: '#b58cff', speed: 7, life: 0.7, size: 34, boost: 3 });
-    this.hud.toast('Energia +35%', 'energy');
-  }
-
-  breach() {
-    const r = this.run;
-    this.state = 'dying';
-    this.probe.visible = false;
-    this.pauseBtn.hidden = true;
-    this.touch.hidden = true;
-    this.shake = 1.3;
-    this.flash = 1.6;
-    this.audio.breach();
-    this.cockpit.crack();
-    this.cockpit.crack();
-    this.sparks.burst(this.probe.x, this.probe.y, 0, 320, { color: '#ffe2b0', speed: 16, life: 1.6, size: 60, boost: 4, drag: 1.4 });
-    this.sparks.burst(this.probe.x, this.probe.y, 0, 90, { color: '#5cf2ff', speed: 9, life: 1.2, size: 30, boost: 2 });
-    this.dyingFor = 0;
-
-    const isBest = !this.log.length || r.score > this.log[0].score;
-    this.log.push({ score: Math.round(r.score), radii: r.minRadii, zone: r.zone, date: Date.now() });
-    this.log.sort((a, b) => b.score - a.score);
-    this.log = this.log.slice(0, 5);
-    store.set(LOG_KEY, this.log);
-    this.fillOver(isBest);
-  }
-
-  fillOver(isBest) {
-    const r = this.run;
-    const passed = r.minRadii < SUN.parkerRadii;
-    $('over-title').textContent = passed ? 'Além da Parker' : 'Escudo térmico rompido';
-    $('over-eyebrow').textContent = isBest ? 'Telemetria final · novo recorde' : 'Telemetria final';
-    const gap = Math.abs(r.minRadii - SUN.parkerRadii);
-    $('over-verdict').textContent = passed
-      ? `O escudo cedeu a ${fmt.radii(r.minRadii)} raios solares do centro, ${fmt.radii(gap)} R☉ mais perto do que a Parker Solar Probe chegou em 2024. A luz do Sol ali é ${fmt.int(sunlightAt(r.minRadii))} vezes mais forte que na Terra.`
-      : `O escudo cedeu a ${fmt.radii(r.minRadii)} raios solares do centro. Faltaram ${fmt.radii(gap)} R☉ para alcançar o periélio da Parker Solar Probe (9,86 R☉).`;
-    $('st-depth').innerHTML = `${fmt.radii(r.minRadii)}<small>R☉</small>`;
-    $('st-score').textContent = fmt.int(r.score);
-    $('st-zone').textContent = ZONES[r.zone].name;
-    $('st-speed').innerHTML = `${fmt.int(r.maxSpeed * PACE.kmPerUnit)}<small>km/s</small>`;
-    $('st-time').textContent = fmt.time(r.time);
-    $('st-cells').textContent = fmt.int(r.cells);
-    $('st-grazes').textContent = fmt.int(r.grazes);
-    $('st-storms').textContent = fmt.int(r.storms);
-  }
-
-  // --- frame ------------------------------------------------------------
 
   resize() {
-    const w = this.canvas.clientWidth || window.innerWidth;
-    const h = this.canvas.clientHeight || window.innerHeight;
-    this.renderer.setPixelRatio(this.pixelRatio);
+    const w = window.innerWidth, h = window.innerHeight;
+    if (!w || !h || !this.q) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, this.q.dpr);
+    this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h, false);
-    this.post.setSize(w, h, this.pixelRatio);
-    this.camera.aspect = w / h;
-    const portrait = w / h < 0.8;
-    // Keep the corridor readable in portrait by widening the vertical FOV.
-    this.baseFov = this.view === 'cockpit' ? (portrait ? 96 : 78) : (portrait ? 88 : 70);
-    this.camera.fov = this.baseFov;
-    this.camera.updateProjectionMatrix();
-    this.cockpit.layout(w / h, this.baseFov + 4);
-    this.sparks.points.material.uniforms.uScale.value = (h * this.pixelRatio) / 1000;
+    this.pipe.setSize(w, h, this.q.scale * dpr, dpr);
+    this.rig.aspect = w / h;
+    this.cockpit.resize(w / h);
+    this.pxHeight = h * this.q.scale * dpr;
+    this.hud?.resize(Math.min(window.devicePixelRatio || 1, 2));
   }
 
-  // Dynamic resolution: hold roughly 55–60 fps on whatever GPU this runs on.
-  adaptQuality(rawDt) {
-    const p = this.perf;
-    p.acc += rawDt; p.frames++;
-    if (p.acc < 1.2) return;
-    const avg = p.acc / p.frames;
-    p.acc = 0; p.frames = 0;
-    let next = this.pixelRatio;
-    if (avg > 1 / 40 && next > 0.75) next = Math.max(0.75, next * 0.9);
-    else if (avg < 1 / 58 && next < this.maxPixelRatio) next = Math.min(this.maxPixelRatio, next * 1.08);
-    if (Math.abs(next - this.pixelRatio) > 0.01) {
-      this.pixelRatio = next;
-      this.resize();
+  // --- moving between screens ----------------------------------------------------------
+
+  // Dip to black, change everything, come back.
+  async cut(fn, ms = 260) {
+    if (this.cutting) return;
+    this.cutting = true;
+    const f = $('fade');
+    f.style.transitionDuration = `${ms}ms`;
+    f.classList.add('on');
+    await new Promise((r) => setTimeout(r, ms + 20));
+    fn();
+    await new Promise((r) => setTimeout(r, 60));
+    f.classList.remove('on');
+    this.cutting = false;
+  }
+
+  // Called by the menus whenever a screen opens.
+  menuScene(name, { radii } = {}) {
+    const before = this.screen;
+    this.screen = name;
+    if (name === 'hangar') this.menuGoal = 7;
+    else if (radii) this.menuGoal = radii;
+    else if (name === 'title') { this.menuGoal = this.menuRadii; this.tour = 0; }
+    const pose = POSES[name];
+    if (pose) this.pose = pose;
+    if (before !== name) this.rig.glide(name === 'hangar' || before === 'hangar' ? 1.1 : 0.9);
+    this.audio.music.setMood(name === 'hangar' ? 'hangar' : 'menu');
+  }
+
+  play(mode) {
+    this.audio.start();
+    this.cut(() => this.begin(mode));
+  }
+
+  // mode: { type: 'mission', mission } | { type: 'free', from } | { type: 'daily' }
+  begin(mode) {
+    const save = this.save.data, d = this.dive;
+    this.mode = mode;
+    const m = mode.mission;
+    let opts, goalText = '', title, sub;
+    if (mode.type === 'mission') {
+      opts = { from: m.from, to: m.to, goal: m.goal, rules: m.rules, loadout: loadoutFor(save.levels) };
+      title = m.name;
+      sub = m.goal.type === 'radii' ? `Chegue a ${fmt(m.goal.to, m.goal.to % 1 ? 2 : 0)} raios solares` : m.brief;
+    } else if (mode.type === 'daily') {
+      const day = (mode.day = dailyFor());
+      opts = { from: SUN.startRadii, seed: day.seed, rules: day.rules, loadout: day.load };
+      title = 'Desafio de hoje';
+      sub = day.mods.map((x) => x.name).join(' + ');
+    } else {
+      opts = { from: mode.from, rules: {}, loadout: loadoutFor(save.levels) };
+      title = 'Mergulho livre';
+      sub = 'Até onde você chega?';
     }
+    d.start(opts);
+    this.goalLabel = goalText;
+    const to = opts.to ?? (mode.type === 'mission' ? null : SUN.endRadii);
+    this.goalDepth = to === null ? null : depthAt(distForRadii(to));
+    this.pointsMult = mode.day?.points ?? 1;
+    this.passed = { alfven: d.radii < SUN.alfvenRadii, parker: d.radii < SUN.parkerRadii, best: !save.best || mode.type === 'daily' || opts.from < 20 };
+    this.bestMark = !this.passed.best ? save.best.radii : null;
+    this.guide = !!(m?.guide || (save.settings.guide && save.levels.nav));
+    this.tutorial = m?.tutorial ? { step: 0, wait: 2.6 } : null;
+
+    this.state = 'dive';
+    this.screen = null;
+    this.menus.hide();
+    this.stateTime = 0;
+    this.slow = 1;
+    this.input.reset(); this.input.active = true;
+    this.ship.reset(); this.cockpit.reset(); this.sparks.clear();
+    Object.assign(this.fx, { flash: 0, edge: 0, haze: 0, exposure: 1 });
+    this.pipe.uniforms.uFlash.value.w = 0;
+    this.snap = true;
+    // Open on the ship's nose, then swing round behind it.
+    this.pose = POSES.intro;
+    this.rig.glide(0);
+    this.rig.update(0.016, { view: 'pose', pose: POSES.intro, x: 0, y: 0, vx: 0, vy: 0, speed: 0, time: this.clock });
+    this.rig.glide(2.5);
+    this.hud.show(true);
+    this.hud.start({ goalDepth: this.goalDepth, record: this.bestMark, pulse: d.load.pulse > 0, touch: this.touchDevice || this.input.device === 'touch' });
+    this.hud.card(title, sub, 3.4);
+    document.body.classList.add('flying');
+    this.audio.music.setMood('dive');
+    this.audio.sfx('launch');
   }
 
-  updateStorm(dt) {
-    const r = this.run;
-    if (r.storm === 'idle' && r.time >= r.nextStorm) {
-      r.storm = 'warn';
-      r.stormT = 3.5;
-      this.audio.siren();
-    } else if (r.storm === 'warn') {
-      r.stormT -= dt;
-      if (r.stormT <= 0) { r.storm = 'active'; r.stormT = 8; }
-    } else if (r.storm === 'active') {
-      r.stormT -= dt;
-      this.shake = Math.max(this.shake, 0.12);
-      if (r.stormT <= 0) {
-        r.storm = 'idle';
-        r.nextStorm = r.time + rand(48, 68);
-        r.storms++;
-        r.score += 3000;
-        this.audio.milestone();
-        this.hud.toast('Tempestade superada · +3.000', 'milestone', 2400);
+  retry() { this.play(this.mode); }
+
+  pause() {
+    if (this.state !== 'dive') return;
+    this.state = 'paused';
+    this.input.active = false; this.input.release();
+    document.body.classList.remove('flying');
+    this.menus.show('pause');
+    this.audio.duck(true);
+  }
+
+  resume() {
+    if (this.state !== 'paused') return;
+    this.menus.hide();
+    this.state = 'dive';
+    this.input.active = true;
+    document.body.classList.add('flying');
+    this.audio.duck(false);
+    this.last = performance.now();
+  }
+
+  // Leave a paused dive: it still counts, minus the data that never got sent.
+  abandon() {
+    if (this.state !== 'paused') return;
+    this.dive.abort();
+    this.audio.duck(false);
+    this.cut(() => { this.finish(); });
+  }
+
+  toMenu(screen = 'title') { this.menus.show(screen); }
+
+  toggleView() {
+    if (this.state !== 'dive') return;
+    this.view = this.view === 'chase' ? 'cockpit' : 'chase';
+    this.save.data.settings.view = this.view;
+    this.save.write();
+    this.rig.glide(0.55);
+    this.audio.sfx('switch');
+  }
+
+  toggleMute() {
+    const s = this.save.data.settings;
+    s.muted = !s.muted;
+    this.applySettings();
+    this.hud.banner(s.muted ? 'Som desligado' : 'Som ligado', '', 1.2);
+  }
+
+  // --- progress ------------------------------------------------------------------------
+
+  buy(id) {
+    const s = this.save.data, u = UPGRADES.find((x) => x.id === id), lv = s.levels[id] ?? 0, cost = u.cost[lv];
+    if (cost === undefined || s.gb < cost) { this.audio.sfx('denied'); return false; }
+    s.gb -= cost; s.levels[id] = lv + 1;
+    this.award();
+    this.save.write();
+    this.audio.sfx('upgrade');
+    return true;
+  }
+
+  // Grants any achievement whose condition now holds. Returns the new ones.
+  award(dive = null) {
+    const s = this.save.data, fresh = [];
+    for (const a of ACHIEVEMENTS) {
+      if (s.badges[a.id]) continue;
+      let ok = false;
+      try { ok = !!a.test(dive ?? NO_DIVE, s, this.mode?.type); } catch { ok = false; }
+      if (ok) { s.badges[a.id] = Date.now(); fresh.push(a); }
+    }
+    return fresh;
+  }
+
+  // Settle the books when a dive is over and show the results.
+  finish() {
+    const d = this.dive, s = this.save.data, mode = this.mode, r = (this.result = {});
+    const points = Math.round(d.points * this.pointsMult);
+    Object.assign(r, { mode, dive: d, points, won: d.won, cause: d.cause, radii: d.radii, banked: Math.round(d.banked), lost: Math.round(d.lost ?? 0), stars: null, reward: 0 });
+    s.totals.dives++; s.totals.data += r.banked; s.totals.time += d.time;
+    s.totals.grazes += d.stats.grazes; s.totals.hits += d.stats.hits; s.totals.uplinks += d.stats.uplinks; s.totals.storms += d.stats.storms;
+    s.gb += r.banked;
+    r.regionBefore = zoneIndex(s.deepest);
+    s.deepest = Math.min(s.deepest, d.radii);
+    r.regionAfter = zoneIndex(s.deepest);
+
+    if (mode.type === 'mission') {
+      const m = mode.mission, had = s.stars[m.id] ?? [false, false, false];
+      r.stars = had;
+      if (d.won) {
+        const now = m.stars.map(([, test]) => !!test(d));
+        r.earned = now;
+        r.stars = had.map((h, i) => h || now[i]);
+        r.reward = r.stars.reduce((sum, on, i) => sum + (on && !had[i] ? STAR_REWARD[i] : 0), 0);
+        s.gb += r.reward;
+        s.stars[m.id] = r.stars;
+        const next = MISSIONS[MISSIONS.indexOf(m) + 1];
+        r.next = next ?? null;
+      }
+    }
+    if (d.from >= 20 && mode.type !== 'daily') {
+      r.record = !s.best || d.radii < s.best.radii - 0.005;
+      if (r.record) s.best = { radii: d.radii, points, time: d.time, date: Date.now() };
+      s.bestPoints = Math.max(s.bestPoints, points);
+    }
+    if (mode.type === 'daily') {
+      const key = mode.day.key, prev = s.daily[key];
+      r.dailyBest = !prev || points > prev.points;
+      s.daily[key] = { points: Math.max(points, prev?.points ?? 0), radii: Math.min(d.radii, prev?.radii ?? 99), tries: (prev?.tries ?? 0) + 1 };
+      const keys = Object.keys(s.daily).sort();
+      while (keys.length > 60) delete s.daily[keys.shift()];
+    }
+    s.dives.push({ r: +d.radii.toFixed(3), p: points, m: mode.type, won: d.won, d: Date.now() });
+    if (s.dives.length > 24) s.dives = s.dives.slice(-24);
+    r.badges = this.award(d);
+    this.save.write();
+
+    this.state = 'menu';
+    this.input.active = false;
+    document.body.classList.remove('flying');
+    this.hud.show(false);
+    this.parker.group.visible = false;
+    this.ship.visible = d.won || d.cause === 'abort';
+    this.menuRadii = Math.max(d.radii, 1.35);
+    this.menuGoal = this.menuRadii;
+    this.travel = d.travel;
+    this.fx.flash = 0; this.fx.edge = 0; this.fx.exposure = 1;
+    this.slow = 1;
+    this.menus.show('results', r);
+    this.rig.glide(0);
+    if (d.won) this.audio.sfx('triumph');
+  }
+
+  // --- what happens in the dive -----------------------------------------------------------
+
+  // Screen position of the ship, 0–1.
+  shipOnScreen() {
+    if (this.view === 'cockpit') return [0.5, 0.52];
+    V.set(this.dive.ship.x, this.dive.ship.y, 0).project(this.rig.cam);
+    return [clamp(V.x * 0.5 + 0.5, 0.1, 0.9), clamp(V.y * 0.5 + 0.5, 0.1, 0.9)];
+  }
+
+  note(text, kind) {
+    const [x, y] = this.shipOnScreen();
+    const side = Math.random() < 0.5 ? -1 : 1, w = window.innerWidth, h = window.innerHeight;
+    const off = this.view === 'cockpit' ? w * 0.13 : Math.min(w * 0.1, 110);
+    this.hud.toast(text, kind, x * w + side * off * (0.8 + Math.random() * 0.4), (1 - y) * h - 24 - Math.random() * 30);
+  }
+
+  dilate(to, hold) { this.slow = Math.min(this.slow, to); this.slowHold = Math.max(this.slowHold ?? 0, hold); }
+
+  // The side a hazard brushed past on, for sparks, stereo and camera.
+  sideOf(it) {
+    const s = this.dive.ship, base = it.dist(s.x, s.y, this.dive.time);
+    let dx = 0, dy = 0;
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * TAU, d = base - it.dist(s.x + Math.cos(a) * 0.25, s.y + Math.sin(a) * 0.25, this.dive.time);
+      dx += Math.cos(a) * d; dy += Math.sin(a) * d;
+    }
+    const l = Math.hypot(dx, dy) || 1;
+    return [dx / l, dy / l];
+  }
+
+  on(kind, a, b) {
+    if (!this.dive || this.state !== 'dive') return;
+    const d = this.dive, s = d.ship, au = this.audio, hud = this.hud, calm = this.rig.calm;
+    switch (kind) {
+      case 'graze': {
+        const [dx, dy] = this.sideOf(a);
+        this.sparks.burst(s.x + dx * 0.7, s.y + dy * 0.7, 0, b.close ? 34 : 18, { color: '#ffb45a', speed: 10, life: 0.6, size: 20, dir: [-dx * 0.6, -dy * 0.6], gain: 3 });
+        this.note(`${b.close ? 'Por um triz ' : ''}+${fmt(b.data, b.data < 10 ? 1 : 0)}`, b.close ? 'close' : 'graze');
+        au.sfx('graze', { pan: dx, close: b.close, combo: d.combo });
+        this.rig.jolt(-dx, -dy, b.close ? 0.12 : 0.05);
+        if (b.close && !calm) this.dilate(0.5, 0.1);
+        this.input.rumble(b.close ? 0.5 : 0.25, 90);
+        this.advance('graze');
+        break;
+      }
+      case 'hit': {
+        const [x, y] = this.shipOnScreen();
+        this.pipe.shockwave(x, y, calm ? 0.5 : 1.1, 0.7, 1.1);
+        this.fx.edge = 1; this.fx.flash = calm ? 0 : 0.35; this.fx.aberration = calm ? 0 : 0.03;
+        this.rig.shake = 1.4;
+        const side = a.dist ? this.sideOf(a) : [0, 1];
+        this.rig.jolt(-side[0], -side[1], 0.45);
+        this.cockpit.hit(Math.atan2(side[1], side[0])); this.cockpit.flash = 1;
+        this.sparks.burst(s.x + side[0] * 0.5, s.y + side[1] * 0.5, 0, 90, { color: '#ff7a2a', speed: 15, life: 0.9, size: 30, gain: 4 });
+        au.sfx('hit', { pan: side[0] });
+        this.dilate(0.3, 0.16);
+        this.input.rumble(1, 260);
+        this.note(`+${Math.round(26 * d.load.hitDamage)} % de calor`, 'bad');
+        if (d.heat < 100 && d.heat > 80) this.say('Escudo crítico');
+        break;
+      }
+      case 'block': {
+        this.ship.hit();
+        const [x, y] = this.shipOnScreen();
+        this.pipe.shockwave(x, y, 0.6, 0.5, 0.7);
+        this.sparks.burst(s.x, s.y, -0.6, 46, { color: '#6fc8ff', speed: 13, life: 0.6, size: 24, gain: 3 });
+        au.sfx('block');
+        this.rig.shake = Math.max(this.rig.shake, 0.4);
+        break;
+      }
+      case 'crystal':
+        this.sparks.burst(a.x, a.y, -0.4, 34, { color: '#66f0ff', speed: 6, life: 0.7, size: 22, gain: 2.6, home: 1 });
+        this.note(`−${Math.round(20 * d.load.coolant)} %`, 'cool');
+        au.sfx('crystal');
+        this.advance('crystal');
+        break;
+      case 'cell':
+        this.sparks.burst(a.x, a.y, -0.4, 30, { color: '#b58cff', speed: 6, life: 0.7, size: 22, gain: 2.6, home: 1 });
+        this.note('+35 de energia', 'energy');
+        au.sfx('cell');
+        break;
+      case 'orb':
+        this.sparks.burst(a.x, a.y, -0.3, 7, { color: '#7dffb8', speed: 4, life: 0.5, size: 16, gain: 2, home: 1 });
+        au.sfx('orb');
+        break;
+      case 'ring': {
+        const [x, y] = this.shipOnScreen();
+        this.pipe.shockwave(x, y, 0.35, 0.5, 0.6);
+        this.sparks.burst(s.x, s.y, 0, 26, { color: '#7dffb8', speed: 9, life: 0.6, size: 20, gain: 2.4 });
+        au.sfx('ring', { index: a.index });
+        if (b.full) { hud.banner('Série completa', `+${fmt(b.data)} Gb`, 2.2, { kind: 'good' }); au.sfx('milestone'); }
+        break;
+      }
+      case 'shield':
+        au.sfx('shield');
+        this.ship.hit();
+        this.advance('shield');
+        break;
+      case 'pulse': {
+        const [x, y] = this.shipOnScreen();
+        this.pipe.shockwave(x, y, calm ? 0.8 : 1.6, 1.0, 1.5);
+        this.fx.flash = calm ? 0 : 0.18;
+        this.sparks.burst(s.x, s.y, -2, 60, { color: '#c9a2ff', speed: 26, life: 0.7, size: 26, gain: 3, flat: 2 });
+        au.sfx('pulse');
+        if (a > 0) this.note(`${a} ${a === 1 ? 'obstáculo desfeito' : 'obstáculos desfeitos'}`, 'energy');
+        break;
+      }
+      case 'denied': hud.denied(a); au.sfx('denied'); break;
+      case 'boost': au.boost(a); if (a) this.advance('boost'); break;
+      case 'warn': {
+        const t = {
+          storm: ['Ejeção de massa coronal', 'Ache o vão entre os plasmoides', 'alert'],
+          flare: ['Erupção de classe X', 'Saia da mira antes do disparo', 'alert'],
+          uplink: [`Janela de enlace: ${a.station}`, 'Fique dentro do aro azul para transmitir', 'link'],
+          comet: ['Cometa rasante', 'Abrigue-se na cauda para esfriar o escudo', 'link'],
+        }[a.kind];
+        hud.banner(t[0], t[1], a.warn + 1.2, { kind: t[2] });
+        au.sfx(a.kind === 'storm' || a.kind === 'flare' ? 'siren' : 'signal');
+        this.say(t[0]);
+        break;
+      }
+      case 'event':
+        if (a.kind === 'storm') hud.banner('Ejeção de massa coronal', 'Aguente firme', a.life, { kind: 'alert', timed: true });
+        else if (a.kind === 'flare') hud.banner('Erupção de classe X', 'Saia da mira antes do disparo', a.life, { kind: 'alert', timed: true });
+        else hud.banner(a.kind === 'uplink' ? `Enlace com ${a.station}` : 'Cometa rasante', a.kind === 'uplink' ? 'Fique dentro do aro azul para transmitir' : 'Abrigue-se na cauda para esfriar o escudo', a.life, { kind: 'link', timed: true });
+        if (a.kind === 'storm') au.sfx('storm');
+        break;
+      case 'eventEnd': {
+        if (a.kind === 'uplink') {
+          if (b.sent !== undefined) { hud.banner('Transmissão concluída', `${fmt(b.sent)} Gb recebidos na Terra`, 3, { kind: 'good' }); au.sfx('milestone'); this.say('Transmissão concluída'); this.advance('uplink'); }
+          else hud.banner('Enlace perdido', 'Os dados continuam a bordo', 2.2);
+        } else if (a.kind === 'comet') {
+          if (b.held > 1.5) hud.banner('O cometa evaporou', `Escudo resfriado por ${fmt(b.held)} s`, 2.6, { kind: 'good' }); else hud.banner(null);
+        } else { hud.banner(a.kind === 'storm' ? 'Você atravessou a ejeção' : 'A erupção passou', `${b.clean ? 'Sem bater! ' : ''}+${fmt(b.data)} Gb`, 3, { kind: 'good' }); au.sfx('milestone'); }
+        break;
+      }
+      case 'aim': au.sfx('aim'); break;
+      case 'fire': au.sfx('fire'); this.rig.shake = Math.max(this.rig.shake, 0.55); if (!calm) this.fx.flash = Math.max(this.fx.flash, 0.06); break;
+      case 'zone': {
+        const z = ZONES[a];
+        this.pipe.shockwave(0.5, 0.5, calm ? 0.5 : 1.5, 1.3, 1.6);
+        this.fx.flash = calm ? 0.1 : 0.55; this.flashColor = z.ui;
+        this.cockpit.flash = 1.2;
+        this.rig.shake = Math.max(this.rig.shake, 0.6);
+        hud.card(z.name, z.note, 5.2);
+        au.sfx('gate'); au.music.setZone(a);
+        this.useEnvironment(a);
+        this.say(z.name);
+        break;
+      }
+      case 'breach':
+        this.state = 'dying'; this.stateTime = 0;
+        this.input.active = false;
+        this.fx.edge = 1; this.fx.flash = calm ? 0.25 : 0.8; this.flashColor = '#fff0d0';
+        this.rig.shake = 2.2;
+        if (this.view === 'cockpit') { this.view = 'chase'; this.keepView = true; this.rig.glide(0.7); }
+        this.pipe.shockwave(...this.shipOnScreen(), calm ? 0.8 : 2, 1.4, 1.6);
+        this.sparks.burst(s.x, s.y, 0, 380, { color: '#ffd9a0', speed: 17, life: 1.9, size: 34, gain: 5, drag: 1.3 });
+        this.sparks.burst(s.x, s.y, 0, 160, { color: '#ff5a1f', speed: 9, life: 2.4, size: 44, gain: 3, drag: 1.0 });
+        this.ship.visible = false;
+        this.slow = 0.35; this.slowHold = 1.1;
+        this.hud.banner(null); this.hud.hint(null);
+        au.sfx('breach'); au.boost(false); au.music.setMood('over');
+        this.input.rumble(1, 700);
+        this.say('Escudo rompido');
+        break;
+      case 'complete': {
+        this.state = 'outro'; this.stateTime = 0;
+        this.input.active = false;
+        this.touched = d.finish >= SUN.diveLength * 0.999;
+        this.field.clear(0, Infinity);
+        this.pose = POSES.outro;
+        this.hud.banner(null); this.hud.hint(null);
+        if (this.touched) { this.rig.shake = 1.2; au.sfx('gate'); this.say('Você tocou o Sol'); } else { this.hud.card('Missão cumprida', this.mode.mission?.name ?? '', 2.6); this.say('Missão cumprida'); }
+        this.rig.glide(this.touched ? 2.2 : 1.5);
+        au.sfx('milestone'); au.boost(false); au.music.setMood('menu');
+        break;
       }
     }
   }
 
-  updateRun(dt) {
-    const r = this.run;
-    r.time += dt;
-    r.invuln = Math.max(0, r.invuln - dt);
-    r.shieldT = Math.max(0, r.shieldT - dt);
+  get field() { return this.dive.field; }
 
-    // Boost: faster and double points, paid in energy and heat.
-    this.boosting = this.input.boost && r.energy > 0.5;
-    if (this.boosting) r.energy = Math.max(0, r.energy - ENERGY.boostDrain * dt);
-    else r.energy = Math.min(100, r.energy + ENERGY.passive * dt);
-    this.boostMult = damp(this.boostMult, this.boosting ? PACE.boostMult : 1, 3.5, dt);
+  say(text) { this.audio.say(text); }
 
-    const base = PACE.startSpeed + PACE.maxExtraSpeed * (1 - Math.exp(-r.dist / PACE.speedRamp));
-    this.speed = base * this.boostMult;
-    r.dist += this.speed * dt;
-    const depth = depthAt(r.dist);
+  // Short lessons for the first mission, each waiting for its moment.
+  advance(what) { if (this.tutorial) this.tutorial.did = { ...this.tutorial.did, [what]: true }; }
 
-    this.updateStorm(dt);
-    const stormMult = r.storm === 'active' ? HEAT.stormMult : 1;
-    r.heat += ((HEAT.baseRate + HEAT.depthRate * depth) * stormMult + (this.boosting ? HEAT.boostRate : 0)) * dt;
-    r.score += this.speed * dt * (0.6 + depth * 2.4) * (this.boosting ? 2 : 1);
-    r.maxSpeed = Math.max(r.maxSpeed, this.speed);
-    const radii = radiiAt(r.dist);
-    r.minRadii = Math.min(r.minRadii, radii);
+  teach(dt) {
+    const t = this.tutorial;
+    if (!t) return;
+    const d = this.dive, touch = this.input.device === 'touch' || this.touchDevice, k = (x) => `<kbd>${x}</kbd>`;
+    const steps = [
+      { text: touch ? 'Arraste o dedo para pilotar a nave' : `Mova o mouse para pilotar, ou use ${k('W')}${k('A')}${k('S')}${k('D')}`, when: () => true, done: () => t.time > 4.5 },
+      { text: 'Siga o aro verde: ele marca o caminho livre', when: () => true, done: () => t.time > 5 },
+      { text: 'Cristais azuis esfriam o escudo. Se ele chegar a 100 %, rompe', when: () => d.field.items.some((i) => i.kind === 'crystal' && i.at - d.travel < 190), done: () => t.did?.crystal || t.time > 7 },
+      { text: 'Passar raspando nos obstáculos rende energia e dados', when: () => d.time > 18, done: () => t.did?.graze || t.time > 8 },
+      { text: touch ? 'Segure o botão da seta para acelerar. Mais rápido, porém mais quente' : `Segure ${k('Espaço')} ou o botão do mouse para acelerar. Mais rápido, porém mais quente`, when: () => d.energy > 50 && d.time > 26 && !d.events.now, done: () => t.did?.boost || t.time > 8 },
+      { text: touch ? 'Toque no hexágono para ligar o escudo magnético' : `Aperte ${k('E')} para ligar o escudo magnético: ele bloqueia qualquer batida`, when: () => d.energy >= d.load.shieldCost && d.time > 40 && !d.events.now, done: () => t.did?.shield || t.time > 9 },
+    ];
+    const step = steps[t.step];
+    if (!step) { this.tutorial = null; return; }
+    if (t.wait > 0) { t.wait -= dt; return; }
+    if (!t.on) { if (step.when()) { t.on = true; t.time = 0; this.hud.hint(step.text); } return; }
+    t.time += dt;
+    if (step.done()) { t.on = false; t.step++; t.wait = 1.4; this.hud.hint(null); }
+  }
 
-    const zone = zoneIndex(radii);
-    if (zone > r.zone) {
-      r.zone = zone;
-      this.audio.zone();
-      this.hud.toast(ZONES[zone].name, 'zone', 3400, ZONES[zone].note);
+  milestones() {
+    const d = this.dive, p = this.passed;
+    if (!p.alfven && d.radii <= SUN.alfvenRadii) {
+      p.alfven = true;
+      this.hud.banner('Superfície de Alfvén', 'Você entrou na atmosfera do Sol', 3.4, { kind: 'good' });
+      this.pipe.shockwave(0.5, 0.5, 0.9, 1.2, 1.5); this.audio.sfx('milestone');
     }
-    if (!r.passedParker && radii < SUN.parkerRadii) {
-      r.passedParker = true;
-      r.score += 5000;
-      this.audio.milestone();
-      this.hud.toast('Periélio da Parker superado · +5.000', 'milestone', 2600);
+    if (!p.parker && d.radii < SUN.parkerRadii) {
+      p.parker = true;
+      this.hud.banner('Recorde da Parker superado', 'Nenhuma nave real chegou tão perto do Sol', 4.4, { kind: 'good' });
+      this.audio.sfx('triumph'); this.say('Recorde da Parker superado');
     }
-    if (!r.beatParkerSpeed && this.speed * PACE.kmPerUnit > SUN.parkerSpeed) {
-      r.beatParkerSpeed = true;
-      this.audio.milestone();
-      this.hud.toast('Mais rápida que a Parker · 191,7 km/s', 'milestone', 2600);
-    }
-    if (r.heat >= 100) {
-      r.heat = 100;
-      this.breach();
+    if (!p.best && this.bestMark && d.radii < this.bestMark) {
+      p.best = true;
+      this.hud.banner('Novo recorde pessoal', `Você passou de ${fmt(this.bestMark, 2)} raios`, 3, { kind: 'good' });
+      this.audio.sfx('milestone');
     }
   }
+
+  // --- the frame ------------------------------------------------------------------------------
 
   frame() {
-    const now = performance.now();
-    const rawDt = Math.min((now - this.last) / 1000, 0.1);
+    const now = performance.now(), raw = (now - this.last) / 1000;
     this.last = now;
-    if (this.state !== 'paused') this.adaptQuality(rawDt);
+    this.quality.sample(raw);
+    const real = Math.min(raw, 0.05);
+    if (this.slowHold > 0) this.slowHold -= real; else this.slow = damp(this.slow, 1, 7, real);
+    this.step(real * this.slow, real);
+  }
 
-    if (this.state === 'paused') {
-      this.post.render(0);
-      return;
-    }
+  // dt is game time; real is wall-clock time for menus and camera.
+  step(dt, real) {
+    const flying = this.state === 'dive', d = this.dive;
+    if (this.state === 'paused') dt = 0;
+    this.clock += dt || real * 0;
+    this.stateTime = (this.stateTime ?? 0) + real;
+    this.input.update(real);
 
-    const dt = Math.min(rawDt, 0.05) * this.timeScale;
-    this.time += dt;
-    const r = this.run;
-    const playing = this.state === 'playing';
-    const cockpit = this.view === 'cockpit';
-
-    if (playing) {
-      this.updateRun(dt);
-    } else {
-      this.boosting = false;
-      this.boostMult = damp(this.boostMult, 1, 3, dt);
-      if (this.state === 'dying') {
-        this.dyingFor += rawDt;
-        this.timeScale = damp(this.timeScale, 0.18, 3, rawDt);
-        if (this.dyingFor > 1.8) {
-          this.state = 'over';
-          this.hud.show(false);
-          this.showScreen('over');
-        }
+    let body = this.idle, travel, speed, radii, zone, boost = false, moved;
+    if (flying || this.state === 'paused') {
+      if (dt > 0) {
+        d.update(dt, { tx: this.input.tx, ty: this.input.ty, boost: this.input.boost });
+        if (this.state === 'dive') { this.milestones(); this.teach(dt); }
       }
-    }
-
-    this.travel += this.speed * dt;
-    updateBend(this.travel);
-    // On the title screen the backdrop drifts through all four zones.
-    const radii = playing || this.state === 'dying' ? radiiAt(r.dist) : clamp(11 + 9 * Math.sin(this.time * 0.035), 2.5, 19.5);
-    zoneWeights(radii, this.zoneW);
-    const zone = zoneIndex(radii);
-    const depth = depthAt(r.dist);
-    const heatN = clamp(r.heat / 100, 0, 1);
-    const speedN = clamp((this.speed - PACE.startSpeed) / (PACE.maxExtraSpeed * PACE.boostMult), 0, 1);
-    const storming = r.storm === 'active';
-    this.stormLevel = damp(this.stormLevel, storming ? 1 : r.storm === 'warn' ? 0.25 : 0, 2.5, dt);
-
-    // Steering.
-    let tx, ty;
-    if (playing) {
-      this.input.update(dt);
-      tx = this.input.tx; ty = this.input.ty;
-    } else if (this.state === 'title') {
-      tx = Math.sin(this.time * 0.47) * 2.6 + Math.sin(this.time * 1.3) * 0.5;
-      ty = Math.sin(this.time * 0.36 + 1.2) * 1.7;
-    } else {
-      tx = this.probe.x; ty = this.probe.y;
-    }
-    this.probe.update(dt, tx, ty, this.time, heatN, playing && r.invuln > 0, r.shieldT > 0, !cockpit);
-    const ax = (this.probe.vx - this.prevV[0]) / Math.max(dt, 1e-4);
-    const ay = (this.probe.vy - this.prevV[1]) / Math.max(dt, 1e-4);
-    this.accel[0] = damp(this.accel[0], ax, 10, dt);
-    this.accel[1] = damp(this.accel[1], ay, 10, dt);
-    this.prevV[0] = this.probe.vx; this.prevV[1] = this.probe.vy;
-
-    this.field.update(dt, this.time, this.speed, this.travel, zone, depth, storming, this.probe, playing);
-
-    // Ion exhaust (only visible from outside).
-    if (this.probe.visible && !cockpit) {
-      this.probe.group.updateMatrixWorld();
-      for (const p of thrusterLocal) {
-        tmpV.copy(p);
-        this.probe.group.localToWorld(tmpV);
-        const n = this.boosting ? 3 : 1;
-        for (let i = 0; i < n; i++) {
-          this.sparks.emit(tmpV.x, tmpV.y, tmpV.z, rand(-0.3, 0.3), rand(-0.3, 0.3), rand(1, 3) + (this.boosting ? 6 : 0),
-            this.boosting ? '#ffd27a' : '#6ff0ff', 0.28, this.boosting ? 22 : 16, 1, 1.6);
-        }
+      body = d.ship; travel = d.travel; speed = d.speed; radii = d.radii; zone = d.zone; boost = d.boosting; moved = dt > 0 ? d.step : 0;
+      this.travel = travel; this.drift = speed;
+    } else if (this.state === 'dying' || this.state === 'outro') {
+      // The world keeps streaming while the ship burns up or powers away.
+      this.drift = damp(this.drift, this.state === 'dying' ? 16 : this.touched ? 120 : 46, 1.6, dt);
+      moved = this.drift * dt;
+      this.travel += moved;
+      travel = this.travel; speed = this.drift; zone = d.zone;
+      radii = d.radii;
+      d.field.travel = travel;
+      body = d.ship;
+      if (this.state === 'outro') { d.ship.x = damp(d.ship.x, 0, 1.5, dt); d.ship.y = damp(d.ship.y, 0, 1.5, dt); d.ship.vx = d.ship.vy = 0; boost = true; }
+      const end = this.state === 'dying' ? 2.5 : this.touched ? 3.4 : 2.9;
+      if (this.stateTime > end && !this.leaving) {
+        this.leaving = true;
+        if (this.keepView) { this.view = 'cockpit'; this.keepView = false; }
+        this.cut(() => { this.leaving = false; this.finish(); }, this.touched && this.state === 'outro' ? 700 : 320);
       }
-    }
-    this.sparks.update(dt, this.speed);
-
-    // World shaders.
-    this.flash = damp(this.flash, 0, 5, rawDt);
-    this.tunnel.update(this.time, this.travel, depth, heatN, this.flash * 0.35, this.zoneW, this.stormLevel);
-    this.streaks.update(this.travel, this.speed);
-    this.streaks.uniforms.uGain.value = 1 + (this.boostMult - 1) * 2.5 + this.stormLevel * 0.8;
-    this.sun.update(this.time, depth, this.camera);
-
-    // Camera rig.
-    this.shake = damp(this.shake, 0, 4.5, rawDt);
-    this.fovKick = damp(this.fovKick, 0, 3, rawDt);
-    const s = this.shake * this.shake;
-    const cam = this.camera;
-    const [bx, by] = bendOffset(-40);
-    if (cockpit) {
-      cam.position.set(
-        this.probe.x + (Math.random() - 0.5) * s * 0.25,
-        this.probe.y + 0.08 + (Math.random() - 0.5) * s * 0.25,
-        0.15,
-      );
-      // Pitch slightly down so the photosphere rides above the dashboard.
-      cam.lookAt(this.probe.x * 0.92 + bx * 0.7, this.probe.y * 0.92 - 5 + by * 0.7, -40);
-      cam.rotateZ(clamp(-this.probe.vx * 0.018, -0.4, 0.4));
     } else {
-      cam.position.set(
-        this.probe.x * 0.62 + (Math.random() - 0.5) * s * 0.9,
-        this.probe.y * 0.62 + 1.75 + (Math.random() - 0.5) * s * 0.9,
-        6.4 - speedN * 0.9,
-      );
-      cam.lookAt(this.probe.x * 0.8 + bx * 0.4, this.probe.y * 0.8 + 0.9 + by * 0.4, -20);
-      cam.rotateZ(clamp(-this.probe.vx * 0.006, -0.2, 0.2));
+      // Menus: cruise slowly while the Sun changes with the selection.
+      if (this.screen === 'title') {
+        this.tour += real;
+        if (this.tour > 15) { this.tour = 0; this.menuGoal = TOUR[(TOUR.indexOf(this.menuGoal) + 1) % TOUR.length]; }
+      }
+      this.menuRadii = damp(this.menuRadii, this.menuGoal, 1.7, real);
+      radii = this.menuRadii; zone = zoneIndex(this.menuGoal);
+      speed = 24; moved = speed * dt;
+      this.travel += moved; travel = this.travel;
+      const t = this.clock;
+      this.idle.vx = Math.cos(t * 0.5) * 0.5; this.idle.vy = Math.cos(t * 0.37) * 0.3;
+      this.idle.x = Math.sin(t * 0.5) * 0.16; this.idle.y = Math.sin(t * 0.37) * 0.1;
     }
-    const fov = this.baseFov + speedN * (cockpit ? 5 : 12) + this.fovKick * (cockpit ? 0.3 : 1);
-    if (Math.abs(cam.fov - fov) > 0.01) {
-      cam.fov = fov;
-      cam.updateProjectionMatrix();
-    }
-    cam.updateMatrixWorld();
+    this.useEnvironment(zone);
 
-    const tele = {
-      dt, time: this.time, heat: r.heat, energy: r.energy, speed: this.speed, radii, zone,
-      sunlight: sunlightAt(radii), boosting: this.boosting, shield: r.shieldT > 0,
-      storm: storming, stormWarn: r.storm === 'warn', stormLeft: r.stormT,
-      items: this.field.items, probe: this.probe, target: [tx, ty], accel: this.accel,
-      combo: r.combo, score: r.score, bend: bendUniform.value, cockpit,
-    };
-    if (cockpit) this.cockpit.update(tele);
+    const speedN = clamp01((speed - 40) / 44), depth = depthAt(distForRadii(radii));
+    const menu = this.state === 'menu';
+    const snap = this.snap; this.snap = false;
 
-    // Where the photosphere sits on screen, for the light shafts.
-    tmpV.copy(this.sun.mesh.position).project(cam);
-    sunUv.set(tmpV.x * 0.5 + 0.5, tmpV.y * 0.5 + 0.5);
-    const sunOnScreen = tmpV.z < 1 ? 1 - clamp((Math.abs(tmpV.x) + Math.abs(tmpV.y) - 1.2) * 2, 0, 1) : 0;
-
-    const alarm = playing && r.heat > 78;
-    this.post.update(this.time, {
-      aberration: (0.0016 + speedN * 0.002 + this.shake * 0.012 + this.stormLevel * 0.002) * (cockpit ? 0.35 : 1),
-      shimmer: heatN * heatN * 1.4 + this.flash * 0.6,
-      flash: this.flash * 0.25,
-      bloom: (0.55 + depth * 0.15 + this.flash * 0.5 + this.stormLevel * 0.2) * (cockpit ? 0.7 : 1),
-      rays: (0.7 + depth * 0.6) * (cockpit ? 0.45 : 1) * sunOnScreen,
-      sun: sunUv,
-      zoom: (this.boostMult - 1) / (PACE.boostMult - 1) * 0.9,
-      alarm: alarm ? 0.6 + 0.4 * Math.sin(this.time * 10) : 0,
-      shield: r.shieldT > 0 && !cockpit ? 0.7 : 0,
+    // Camera.
+    updateBend(travel, menu || this.state === 'outro' ? 0.35 : 1);
+    const inside = !menu && this.view === 'cockpit' && this.state !== 'outro' && this.state !== 'dying';
+    this.rig.update(real, {
+      view: menu ? (this.screen === 'hangar' ? 'orbit' : 'pose') : this.state === 'outro' ? 'pose' : this.view,
+      pose: this.pose, x: body.x, y: body.y, vx: body.vx, vy: body.vy, speed: speedN, boost, time: this.clock, dragging: !!this.drag,
     });
-    this.audio.update(speedN, heatN, { boosting: this.boosting, alarm, dt: rawDt });
+    const cam = this.rig.cam;
+    const tall = this.rig.tall > 0.5;
+    const w = this.world;
+    const pose = menu ? this.pose : null;
+    w.yaw = snap ? 0 : damp(w.yaw, pose ? (tall ? pose.tallYaw ?? 0 : pose.yaw ?? 0) : 0, 2.2, real);
+    w.lift = snap ? 0 : damp(w.lift, pose ? pose.lift ?? 0 : 0, 2.2, real);
+    if (this.screen === 'hangar') w.yaw = damp(w.yaw, 0, 2.2, real);
 
-    if (playing || this.state === 'dying') {
-      this.hud.update({ ...tele, radii: radiiAt(r.dist) }, rawDt);
-      this.shieldBtn.disabled = r.energy < ENERGY.shieldCost || r.shieldT > 0;
+    // World.
+    const e = d.events.now, live = !menu && e?.phase === 'live' ? e.kind : null;
+    const storm = !menu && e?.kind === 'storm' ? (e.phase === 'live' ? 1 : 0.4) : 0;
+    w.setView(cam.fov, this.pxHeight, this.q.scale * this.renderer.getPixelRatio());
+    w.update(dt || 0.0001, { time: this.clock, travel, step: moved, speed, zone, radii, boost: boost ? 1 : 0, surge: d.surge > 0 && !menu ? 0.6 : 0, storm, snap });
+
+    // Ship.
+    const heat = menu ? 0.18 : clamp01(d.heat / 100);
+    this.ship.update(Math.max(dt, 0.0001), {
+      body, time: this.clock, heat, speed: menu ? 0.35 : 0.4 + speedN * 0.6, boost, shield: !menu && d.shield > 0,
+      blink: flying && d.invuln > 0.05, show: this.rig.blend < 0.55 || !inside, step: Math.max(moved, 0.0001),
+    });
+    this.key.position.copy(w.sunDir).multiplyScalar(50);
+    this.key.color.copy(w.atmos.key); this.key.intensity = 5 + 2.5 * w.atmos.near;
+    this.fill.color.copy(w.atmos.fill); this.fill.groundColor.copy(w.atmos.bounce);
+    if (!menu) this.parker.update(travel, speed, this.clock); else this.parker.group.visible = false;
+
+    // Hazards, pickups, set pieces.
+    const b = this.batches;
+    b.look.uAccent.value.copy(this.accent);
+    b.begin(this.clock);
+    if (!menu) {
+      d.field.draw(b, d.time);
+      d.events.draw(b, d.time);
+      if (flying) this.drawAids(b, inside);
     }
+    b.end();
+    this.exhaust(dt, body, boost, heat, inside || menu);
+    this.sparks.uniforms.uScale.value = this.pxHeight / 900 * 8;
+    this.sparks.update(dt, speed, body);
 
-    this.post.render(dt);
+    this.present(dt, real, { inside, heat, boost, speedN, storm, depth, radii, zone, live, menu });
+    this.menus.tick(real);
+  }
+
+  // Reticle along the flight line and, with the nav computer, the clear route.
+  drawAids(b, inside) {
+    const d = this.dive, s = d.ship, c = this.accent, hot = !!this.threat;
+    const k = inside ? 0.5 : 0.34, r = hot ? 1.2 : c.r * k, g = hot ? 0.16 : c.g * k, bl = hot ? 0.08 : c.b * k;
+    b.sprites.push(2, s.x, s.y, -34, inside ? 0.62 : 0.5, r, g, bl);
+    b.sprites.push(2, s.x, s.y, -78, 0.8, r * 0.8, g * 0.8, bl * 0.8);
+    if (!this.guide) return;
+    let n = 0;
+    for (const p of d.field.safe) {
+      const z = d.travel - p.at;
+      if (z > -4) continue;
+      if (z < -190 || n++ > 3) break;
+      const f = smoothstep(-190, -120, z) * smoothstep(-3, -16, z) * (n === 1 ? 1 : 0.45);
+      b.sprites.push(2, p.x, p.y, z, 1.15, 0.12 * f, 1.0 * f, 0.55 * f);
+      if (n === 1) b.sprites.push(0, p.x, p.y, z, 0.5, 0.1 * f, 0.8 * f, 0.45 * f);
+    }
+  }
+
+  exhaust(dt, body, boost, heat, hidden) {
+    if (hidden || !this.ship.visible || dt <= 0) return;
+    this.embers = (this.embers ?? 0) + dt * ((boost ? 70 : 0) + heat * heat * 46) * this.q.sparks;
+    while (this.embers > 1) {
+      this.embers--;
+      if (boost && Math.random() < 0.7) {
+        const n = this.ship.nozzle(Math.random() < 0.5 ? 0 : 1, V);
+        this.sparks.emit(n.x, n.y, n.z + 0.2, (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2, 6, '#ffb060', 0.35 + Math.random() * 0.3, 14, 1, 2.4);
+      } else {
+        const a = Math.random() * TAU;
+        this.sparks.emit(body.x + Math.cos(a) * 0.7, body.y + Math.sin(a) * 0.7, -1.2, Math.cos(a) * 3, Math.sin(a) * 3, -20, '#ff7a30', 0.5 + Math.random() * 0.4, 12, 0.6, 2.2);
+      }
+    }
+  }
+
+  present(dt, real, { inside, heat, boost, speedN, storm, depth, radii, zone, live, menu }) {
+    const d = this.dive, u = this.pipe.uniforms, fx = this.fx, cam = this.rig.cam, w = this.world, calm = this.rig.calm;
+    fx.flash = damp(fx.flash, 0, 3.6, real);
+    fx.edge = damp(fx.edge, 0, 2.6, real);
+    fx.aberration = damp(fx.aberration, 0, 5, real);
+    if (this.state === 'outro' && this.touched) fx.flash = Math.max(fx.flash, smoothstep(0.8, 3.0, this.stateTime) * 0.96);
+    if (fx.flash < 0.02) this.flashColor = null;
+    const zc = TMP.set(this.flashColor ?? '#ffe6c0');
+    u.uFlash.value.set(zc.r, zc.g, zc.b, Math.min(fx.flash, 1));
+    const alarm = !menu && heat > 0.78 && this.state === 'dive' ? (heat - 0.78) * 2.2 * (calm ? 0.6 : 0.7 + 0.3 * Math.sin(this.clock * 8)) : 0;
+    u.uEdge.value.set(1, 0.12, 0.04, Math.max(fx.edge * 0.8, alarm) * (inside ? 0.45 : 1));
+    u.uHaze.value = damp(u.uHaze.value, menu || calm ? 0 : heat * heat * 0.55 + storm * 0.2, 3, real);
+    u.uAberration.value = fx.aberration + (calm ? 0 : this.rig.boost * 0.006);
+    u.uTime.value = this.clock;
+    V.copy(w.sunDir).multiplyScalar(100).add(cam.position).project(cam);
+    u.uSun.value.set(V.x * 0.5 + 0.5, V.y * 0.5 + 0.5, V.z < 1 && w.atmos.angular < 0.45 && Math.abs(V.x) < 1.15 && Math.abs(V.y) < 1.15 ? 1 : 0);
+    u.uSunColor.value.copy(w.atmos.rim);
+    this.pipe.tick(real);
+
+    this.accent.lerp(TMP.set(ZONES[zone].ui), 1 - Math.exp(-3 * real));
+    if (!menu) this.fillHud(real, zone, depth, radii, live);
+    else document.documentElement.style.setProperty('--ui', ZONES[zone].ui);
+
+    const overlays = [];
+    this.seat = damp(this.seat ?? 0, inside ? 1 : 0, 9, real);
+    if (this.seat > 0.02 && inside) {
+      const s = this.hudState;
+      this.cockpit.update(Math.max(dt, 0.0001), Object.assign(s, {
+        roll: this.rig.viewRoll, sunDir: w.sunDir, atmos: w.atmos, accent: this.accent, vx: d.ship.vx, vy: d.ship.vy, boost: this.rig.boost, shake: this.rig.shake,
+        steerX: d.ship.vx / 9, steerY: d.ship.vy / 9, speed: speedN, calm,
+      }));
+      // The cabin settles into place as the pilot takes the seat.
+      this.cockpit.cabin.position.y -= (1 - this.seat) * 0.5;
+      this.cockpit.cabin.position.z += (1 - this.seat) * 0.12;
+      overlays.push(this.cockpit);
+    }
+    this.pipe.render(this.scene, cam, overlays);
+
+    this.audio.update(real, {
+      state: this.state, speed: speedN, heat, boost, storm, zone, depth, combo: menu ? 0 : d.combo, inside,
+      event: live, calm: menu, alarm: !menu && heat > 0.8 && this.state === 'dive',
+    });
+  }
+
+  fillHud(dt, zone, depth, radii, live) {
+    const d = this.dive, s = this.hudState, l = d.load, m = this.mode?.mission;
+    this.threatIn = (this.threatIn ?? 0) - dt;
+    if (this.threatIn <= 0) { this.threatIn = 0.05; this.threat = this.state === 'dive' ? d.field.threat(d.ship.x, d.ship.y, d.time, d.speed) : null; }
+    Object.assign(s, {
+      view: this.view, time: d.time, field: d.field, events: d.events, ship: d.ship, speed: d.speed, threat: this.threat, guide: this.guide,
+      radii, zone, depth, ui: ZONES[zone].ui, kms: d.kms, sunlight: sunlightAt(radii), combo: d.combo, comboFrac: d.comboTime / 5,
+      data: d.data, banked: d.banked, heat: clamp01(d.heat / 100), tempC: d.tempC, energy: d.energy / l.energyMax, energyNow: d.energy, energyMax: l.energyMax,
+      boosting: d.boosting, shieldOn: d.shield > 0, shieldLeft: d.shield, shieldFrac: d.shield / l.shieldTime, shieldCost: l.shieldCost, canShield: d.energy >= l.shieldCost,
+      pulseLevel: l.pulse, pulseCost: ENERGY.pulseCost, canPulse: l.pulse > 0 && d.energy >= ENERGY.pulseCost, hits: d.stats.hits,
+      event: live ?? (d.events.now ? d.events.now.kind : null), goalDepth: this.goalDepth,
+    });
+    const g = m?.goal;
+    s.goalText = !g ? (this.mode?.type === 'daily' ? `${fmt(Math.round(d.points * this.pointsMult))} pontos` : '')
+      : g.type === 'radii' ? `Objetivo: ${fmt(g.to, g.to % 1 ? 2 : 0)} R☉`
+        : `${fmt(Math.min(Math.floor(g.value(d)), g.need))} de ${g.need} ${g.unit}`;
+    this.hud.update(dt, s);
   }
 }
+
+const TMP = new Color();
+const NO_DIVE = { radii: 99, from: 0, finish: 0, time: 0, zone: 0, won: false, comeback: false, stats: { grazes: 0, close: 0, hits: 1, storms: 0, cleanStorms: 0, flares: 0, comets: 0, uplinks: 0, runs: 0, maxCombo: 0, maxHeat: 100 } };
+export { DATA, ORDINAL, WORLD, baseSpeedAt, Field };

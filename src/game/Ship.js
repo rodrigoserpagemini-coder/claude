@@ -4,7 +4,7 @@ import {
   ShaderMaterial, Shape, SphereGeometry, SRGBColorSpace, TorusGeometry, Vector2, Vector3,
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { TAU, clamp, damp, lerp } from '../core/math.js';
+import { Rng, TAU, clamp, damp, lerp } from '../core/math.js';
 
 function canvas(w, h, paint) {
   const c = document.createElement('canvas');
@@ -65,7 +65,7 @@ function rod(a, b, r, sides = 6) {
   return g;
 }
 
-const COOL = new Color('#ff5a1f'), HOT = new Color('#fff1c9');
+const COOL = new Color('#ff5a1f'), HOT = new Color('#fff1c9'), EMBER = new Color(1, 0.2, 0.03);
 
 // Ícaro-1: a crewed solar diver. A hexagonal carbon heat shield leads, the way
 // the Parker Solar Probe's does; everything else hides in its shadow: a slim
@@ -79,30 +79,9 @@ export class Ship {
     this.x = 0; this.y = 0; this.vx = 0; this.vy = 0;
     this.visible = true;
 
-    const hullTex = canvas(1024, 512, (g, w, h) => {
-      g.fillStyle = '#e9e4da'; g.fillRect(0, 0, w, h);
-      // Panel tones and seams.
-      for (let i = 0; i < 90; i++) {
-        const v = 214 + Math.random() * 30;
-        g.fillStyle = `rgba(${v},${v - 4},${v - 12},0.5)`;
-        g.fillRect(Math.floor(Math.random() * 16) * 64, Math.floor(Math.random() * 12) * 43, 64 * (1 + Math.floor(Math.random() * 2)), 43);
-      }
-      g.strokeStyle = 'rgba(60,52,46,0.55)'; g.lineWidth = 1.5;
-      for (let y = 43; y < h; y += 43) { g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); }
-      for (let i = 0; i < 70; i++) {
-        const x = Math.floor(Math.random() * 16) * 64, y = Math.floor(Math.random() * 12) * 43;
-        g.beginPath(); g.moveTo(x, y); g.lineTo(x, y + 43); g.stroke();
-      }
-      g.fillStyle = 'rgba(50,44,40,0.5)';
-      for (let i = 0; i < 700; i++) g.fillRect(Math.floor(Math.random() * 64) * 16 + 3, Math.floor(Math.random() * 12) * 43 + 4, 1.6, 1.6);
-      // Livery: an orange band behind the cockpit and dark belly.
-      g.fillStyle = '#ff6a1a'; g.fillRect(0, h * 0.60, w, h * 0.045);
-      g.fillStyle = '#1b1815'; g.fillRect(0, h * 0.655, w, h * 0.012);
-      const belly = g.createLinearGradient(w * 0.55, 0, w * 0.95, 0);
-      belly.addColorStop(0, 'rgba(30,27,25,0)'); belly.addColorStop(0.25, 'rgba(30,27,25,0.92)');
-      belly.addColorStop(0.75, 'rgba(30,27,25,0.92)'); belly.addColorStop(1, 'rgba(30,27,25,0)');
-      g.fillStyle = belly; g.fillRect(w * 0.5, 0, w * 0.5, h);
-    });
+    this.livery = { band: '#ff6a1a', hull: '#e9e4da', trail: '#7fdcff', glow: '#5cf2ff' };
+    this.cool = new Color(this.livery.glow);
+    const hullTex = (this.hullTex = canvas(1024, 512, (g, w, h) => this.paintHull(g, w, h)));
 
     const paintWing = (g, w, h, glow) => {
       g.fillStyle = glow ? '#000' : '#191b20'; g.fillRect(0, 0, w, h);
@@ -256,6 +235,36 @@ export class Ship {
     scene.add(this.trails);
   }
 
+  // Panel seams, rivets, livery band and dark belly.
+  paintHull(g, w, h) {
+    const rng = new Rng(7), base = new Color(this.livery.hull), dark = base.getHSL({}).l < 0.4;
+    g.fillStyle = this.livery.hull; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 90; i++) {
+      g.fillStyle = rng.chance(0.5) ? `rgba(255,255,255,${dark ? 0.05 : 0.16})` : `rgba(0,0,0,${dark ? 0.16 : 0.06})`;
+      g.fillRect(rng.int(0, 15) * 64, rng.int(0, 11) * 43, 64 * rng.int(1, 2), 43);
+    }
+    g.strokeStyle = dark ? 'rgba(0,0,0,0.6)' : 'rgba(60,52,46,0.55)'; g.lineWidth = 1.5;
+    for (let y = 43; y < h; y += 43) { g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); }
+    for (let i = 0; i < 70; i++) { const x = rng.int(0, 15) * 64, y = rng.int(0, 11) * 43; g.beginPath(); g.moveTo(x, y); g.lineTo(x, y + 43); g.stroke(); }
+    g.fillStyle = 'rgba(50,44,40,0.5)';
+    for (let i = 0; i < 700; i++) g.fillRect(rng.int(0, 63) * 16 + 3, rng.int(0, 11) * 43 + 4, 1.6, 1.6);
+    g.fillStyle = this.livery.band; g.fillRect(0, h * 0.60, w, h * 0.045);
+    g.fillStyle = '#1b1815'; g.fillRect(0, h * 0.655, w, h * 0.012);
+    const belly = g.createLinearGradient(w * 0.55, 0, w * 0.95, 0);
+    belly.addColorStop(0, 'rgba(30,27,25,0)'); belly.addColorStop(0.25, 'rgba(30,27,25,0.92)');
+    belly.addColorStop(0.75, 'rgba(30,27,25,0.92)'); belly.addColorStop(1, 'rgba(30,27,25,0)');
+    g.fillStyle = belly; g.fillRect(w * 0.5, 0, w * 0.5, h);
+  }
+
+  setLivery(l) {
+    this.livery = l;
+    this.cool.set(l.glow);
+    this.trailU.uColor.value.set(l.trail);
+    const c = this.hullTex.image;
+    this.paintHull(c.getContext('2d'), c.width, c.height);
+    this.hullTex.needsUpdate = true;
+  }
+
   // Ion exhaust: two nested cones per engine shaded along their length.
   buildPlumes(noise) {
     this.plumeU = { uTime: { value: 0 }, uPower: { value: 0.4 }, uBoost: { value: 0 }, tNoise: { value: noise } };
@@ -393,7 +402,7 @@ export class Ship {
     g.setAttribute('position', new BufferAttribute(this.trailPos, 3).setUsage(35048));
     g.setAttribute('aFade', new BufferAttribute(col, 1));
     g.setIndex(idx);
-    this.trailU = { uColor: { value: new Color('#7fdcff') }, uGain: { value: 1 } };
+    this.trailU = { uColor: { value: new Color(this.livery.trail) }, uGain: { value: 1 } };
     this.trails = new Mesh(g, new ShaderMaterial({
       uniforms: this.trailU, transparent: true, depthWrite: false, blending: AdditiveBlending, side: DoubleSide,
       vertexShader: 'attribute float aFade; varying float vF; void main() { vec4 mv = viewMatrix * vec4(position, 1.0); vF = aFade * smoothstep(0.8, 3.5, -mv.z); gl_Position = projectionMatrix * mv; }',
@@ -419,7 +428,7 @@ export class Ship {
     m.rim.emissive.copy(COOL).lerp(HOT, heat);
     m.rim.emissiveIntensity = 1.2 + heat * 4.5;
     m.tip.emissiveIntensity = 3 + heat * 6;
-    m.wing.emissive.setRGB(lerp(0.1, 1, heat), lerp(0.75, 0.22, heat), lerp(1, 0.04, heat));
+    m.wing.emissive.copy(this.cool).lerp(EMBER, heat);
     m.wing.emissiveIntensity = 1.1 + heat * 1.4;
     const flash = (s.time * 0.9) % 1 < 0.12 ? 1 : 0.12;
     m.lampL.emissiveIntensity = 9 * flash; m.lampR.emissiveIntensity = 7 * flash;

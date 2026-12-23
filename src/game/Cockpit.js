@@ -229,7 +229,7 @@ export class Cockpit {
     // Stitching along the lip.
     const stitch = new CapsuleGeometry(0.0009, 0.006, 2, 5);
     stitch.rotateZ(Math.PI / 2);
-    const N = 118, seams = new InstancedMesh(stitch, new MeshStandardMaterial({ color: '#e2571a', roughness: 0.8 }), N);
+    const N = 118, seams = new InstancedMesh(stitch, this.mats.orange, N);
     for (let i = 0; i < N; i++) {
       const x = ((i + 0.5) / N * 2 - 1) * HALF;
       const p = surface(x, 0), q = surface(x + 4, 0).sub(p).normalize();
@@ -420,7 +420,7 @@ export class Cockpit {
 
   buildControls() {
     const parts = this.hand();
-    const suit = new MeshStandardMaterial({ color: '#d85a1c', roughness: 0.9, bumpMap: this.mats.glove.bumpMap, bumpScale: 0.6 });
+    const suit = (this.mats.suit = new MeshStandardMaterial({ color: '#d85a1c', roughness: 0.9, bumpMap: this.mats.glove.bumpMap, bumpScale: 0.6 }));
     const hand = () => {
       const g = new Group();
       this.add(parts.soft, this.mats.glove, { parent: g });
@@ -561,6 +561,12 @@ export class Cockpit {
   }
 
   setShadows(on) { this.key.castShadow = on; }
+
+  // Stitching, handles and the pilot's suit follow the ship's colours.
+  setLivery(l) {
+    this.mats.orange.color.set(l.band);
+    this.mats.suit.color.set(l.band).multiplyScalar(0.85);
+  }
 
   hit(side = Math.random() * TAU) { this.alarm = 1; this.crack(side); }
 
