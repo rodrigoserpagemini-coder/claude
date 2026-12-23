@@ -14,7 +14,7 @@ export class World {
     this.sunMap = bakeSun(renderer, sunSize);
     this.atmos = new Atmosphere();
     // Uniforms every ribbon shader shares (world units per pixel, thinnest line).
-    this.shared = { uPxWorld: { value: 0.001 }, uMinPx: { value: 0.65 } };
+    this.shared = { uPxWorld: { value: 0.001 }, uMinPx: { value: 1.25 } };
     this.sky = new Sky(scene, this.noise, this.sunMap);
     this.stars = new Stars(scene);
     this.arcades = new Arcades(scene, this.shared);

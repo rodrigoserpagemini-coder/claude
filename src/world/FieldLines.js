@@ -5,7 +5,7 @@ import { LIGHT } from '../render/blend.js';
 import { WORLD } from '../config.js';
 import { bendGLSL, bendUniform } from '../core/bend.js';
 import { TAU, damp } from '../core/math.js';
-import { ribbonGLSL } from '../render/glsl.js';
+import { ribbonEdgeGLSL, ribbonGLSL } from '../render/glsl.js';
 
 // A strip of `segments` quads along x ∈ [0, 1] with y = ±1 marking its sides.
 export function ribbonStrip(segments) {
@@ -106,10 +106,11 @@ export class FieldLines {
         }
       `,
       fragmentShader: /* glsl */ `
+        ${ribbonEdgeGLSL}
         uniform vec3 uA, uB; uniform float uGain, uSurge;
         varying vec3 vInfo;
         void main() {
-          float e = 1.0 - vInfo.y * vInfo.y;
+          float e = ribbonEdge(vInfo.y);
           vec3 c = mix(uA, uB, vInfo.z * 0.6 + 0.4 * e * e);
           gl_FragColor = vec4(c * vInfo.x * e * e * uGain * (1.0 + uSurge * 1.2), 1.0);
         }

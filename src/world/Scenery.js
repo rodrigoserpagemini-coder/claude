@@ -4,7 +4,7 @@ import {
 import { LIGHT } from '../render/blend.js';
 import { bendGLSL, bendUniform } from '../core/bend.js';
 import { damp, rand } from '../core/math.js';
-import { ribbonGLSL } from '../render/glsl.js';
+import { ribbonEdgeGLSL, ribbonGLSL } from '../render/glsl.js';
 import { ribbonStrip } from './FieldLines.js';
 
 // Scenery outside the corridor. Every piece is one instanced draw call whose
@@ -90,10 +90,11 @@ export class Arcades {
         }
       `,
       fragmentShader: /* glsl */ `
+        ${ribbonEdgeGLSL}
         uniform vec3 uA, uB; uniform float uGain;
         varying vec3 vInfo;
         void main() {
-          float e = 1.0 - vInfo.y * vInfo.y;
+          float e = ribbonEdge(vInfo.y);
           gl_FragColor = vec4(mix(uA, uB, vInfo.z * e) * vInfo.x * e * uGain, 1.0);
         }
       `,
@@ -173,10 +174,11 @@ export class SpiculeField {
         }
       `,
       fragmentShader: /* glsl */ `
+        ${ribbonEdgeGLSL}
         uniform vec3 uA, uB; uniform float uTime;
         varying vec4 vInfo;
         void main() {
-          float e = 1.0 - vInfo.y * vInfo.y;
+          float e = ribbonEdge(vInfo.y);
           float body = smoothstep(0.0, 0.18, vInfo.z) * (1.0 - vInfo.z);
           float flow = 0.7 + 0.3 * sin(vInfo.z * 14.0 - uTime * 6.0 + vInfo.w * 30.0);
           vec3 c = mix(uA, uB, e * e * (0.2 + 0.4 * vInfo.z));
@@ -246,11 +248,12 @@ export class Streaks {
         }
       `,
       fragmentShader: /* glsl */ `
+        ${ribbonEdgeGLSL}
         uniform vec3 uC; uniform float uGain;
         varying vec3 vInfo;
         void main() {
-          float e = 1.0 - vInfo.y * vInfo.y;
-          gl_FragColor = vec4(uC * vInfo.x * e * (1.0 - vInfo.z) * uGain, 1.0);
+          float e = ribbonEdge(vInfo.y);
+          gl_FragColor = vec4(uC * vInfo.x * e * min(vInfo.z * 9.0, 1.0) * (1.0 - vInfo.z) * uGain, 1.0);
         }
       `,
     });
@@ -266,7 +269,7 @@ export class Streaks {
     const u = this.uniforms;
     u.uTravel.value = travel % this.wrap;
     u.uLen.value = 0.5 + speed * 0.055 * (1 + boost * 2.2);
-    u.uGain.value = 0.6 + boost * 2.4;
+    u.uGain.value = 1 + boost * 3.4;
     u.uC.value = atmos.lineB;
   }
 }

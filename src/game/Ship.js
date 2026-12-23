@@ -4,7 +4,7 @@ import {
   ShaderMaterial, Shape, SphereGeometry, SRGBColorSpace, TorusGeometry, Vector2, Vector3,
 } from 'three';
 import { LIGHT } from '../render/blend.js';
-import { ribbonGLSL } from '../render/glsl.js';
+import { ribbonEdgeGLSL, ribbonGLSL } from '../render/glsl.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Rng, TAU, clamp, damp, lerp } from '../core/math.js';
 
@@ -420,8 +420,9 @@ export class Ship {
         }
       `,
       fragmentShader: /* glsl */ `
+        ${ribbonEdgeGLSL}
         uniform vec3 uColor; varying vec2 vF;
-        void main() { float e = 1.0 - vF.y * vF.y; gl_FragColor = vec4(uColor * vF.x * e * e, 1.0); }
+        void main() { float e = ribbonEdge(vF.y); gl_FragColor = vec4(uColor * vF.x * e * e, 1.0); }
       `,
     }));
     this.trails.frustumCulled = false;

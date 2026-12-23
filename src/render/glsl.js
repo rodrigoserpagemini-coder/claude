@@ -62,8 +62,9 @@ vec3 plasmaRamp(float t) {
 
 // Expands a polyline into a ribbon that always faces the viewer. Works in view
 // space, so points behind the camera need no special case. Ribbons that would be
-// thinner than uMinPx are widened to it and dimmed to match, which is what keeps
-// distant field lines from sparkling.
+// thinner than uMinPx are widened to it and dimmed to match. With the soft profile
+// below that keeps a line's light even wherever it falls between pixels, so thin
+// lines stay lines instead of breaking up into dashes.
 export const ribbonGLSL = /* glsl */ `
 uniform float uPxWorld;   // world units per pixel at distance 1
 uniform float uMinPx;
@@ -76,4 +77,10 @@ vec4 ribbonPoint(vec3 p0, vec3 p1, float side, float halfWidth, out float dim) {
   dim = halfWidth / w;
   return projectionMatrix * vec4(v0 + s * side * w, 1.0);
 }
+`;
+
+// Brightness across a ribbon, x from -1 to 1. Clamped because multisampling can
+// shade a pixel whose centre lies just outside the ribbon.
+export const ribbonEdgeGLSL = /* glsl */ `
+float ribbonEdge(float x) { return max(1.0 - x * x, 0.0); }
 `;
