@@ -25,7 +25,9 @@ function guess(gl) {
 
 // Picks a preset and, on "auto", steps down whenever the game can't hold a
 // smooth rate. It never steps back up mid-session, which would only oscillate;
-// the next visit starts one step above where this one settled.
+// the next visit starts one step above where this one settled. If two steps in
+// a row buy nothing, the limit is not the graphics card (a 30 Hz screen, a
+// battery saver), so the picture goes back to how it was and stays there.
 export class Quality {
   constructor(gl, apply) {
     this.apply = apply;
@@ -34,6 +36,8 @@ export class Quality {
     try { const m = Number(localStorage.getItem(MEMORY)); if (localStorage.getItem(MEMORY) !== null && m >= 0) from = Math.max(Math.min(m, 6) - 1, 0); } catch { /* storage unavailable */ }
     this.index = this.autoIndex = from;
     this.sum = 0; this.n = 0; this.slow = 0; this.hold = 2;
+    this.trail = [];                  // rate measured at each step on the way down
+    this.cap = 0;                     // a frame time nothing here can improve
   }
 
   get step() { return STEPS[this.index]; }
@@ -53,13 +57,20 @@ export class Quality {
     if (this.sum < 0.9) return;
     const avg = this.sum / this.n;
     this.sum = this.n = 0;
+    if (this.cap && avg < this.cap * 1.25) return;
     this.slow = avg > 0.0205 ? this.slow + (avg > 0.032 ? 2 : 1) : Math.max(0, this.slow - 1);
-    if (this.slow >= 2 && this.index < STEPS.length - 1) {
-      this.index = this.autoIndex = this.index + (avg > 0.045 ? Math.min(2, STEPS.length - 1 - this.index) : 1);
-      this.slow = 0;
-      this.hold = 1.2;
-      try { localStorage.setItem(MEMORY, String(this.index)); } catch { /* storage unavailable */ }
-      this.apply(this.step);
-    }
+    if (this.slow < 2 || this.index >= STEPS.length - 1) return;
+    const before = this.trail.at(-2);
+    if (before && avg > before.avg * 0.94) { this.cap = avg; this.trail = []; this.settle(before.index); return; }
+    this.trail.push({ index: this.index, avg });
+    this.settle(this.index + (avg > 0.045 ? Math.min(2, STEPS.length - 1 - this.index) : 1));
+  }
+
+  settle(index) {
+    this.index = this.autoIndex = index;
+    this.slow = 0;
+    this.hold = 1.2;
+    try { localStorage.setItem(MEMORY, String(index)); } catch { /* storage unavailable */ }
+    this.apply(this.step);
   }
 }

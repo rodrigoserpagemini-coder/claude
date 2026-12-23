@@ -1,5 +1,5 @@
 import { WORLD } from '../config.js';
-import { TAU, clamp, clamp01, damp, lerp, noise1, smoothstep } from '../core/math.js';
+import { TAU, clamp01, lerp, noise1, smoothstep } from '../core/math.js';
 
 // Set pieces that last several seconds, layered over the regular waves:
 //   storm   a coronal mass ejection: a barrage with one moving lane

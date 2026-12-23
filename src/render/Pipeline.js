@@ -201,8 +201,10 @@ export class Pipeline {
           col *= 1.0 - uVignette * smoothstep(0.35, 1.15, r);
           // Alarms glow in the corners only, never over the flight path.
           float edge = smoothstep(0.72, 1.4, length(vUv * 2.0 - 1.0));
-          col += uEdge.rgb * uEdge.a * edge * edge * 0.55;
-          col = mix(col, uFlash.rgb * 1.6, uFlash.a * uFlash.a);
+          col += uEdge.rgb * uEdge.a * edge * edge * 0.45;
+          // A flash is light, not fog: it adds, and deepens in colour as it dies.
+          float f = uFlash.a * uFlash.a;
+          col = col * (1.0 - 0.75 * f) + mix(uFlash.rgb * uFlash.rgb, uFlash.rgb, uFlash.a) * f * 2.0;
 
           col = aces(col * uTint * uExposure);
           col = mix(12.92 * col, 1.055 * pow(max(col, vec3(1e-5)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, col));

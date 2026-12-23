@@ -53,6 +53,7 @@ export class Game {
     this.ship = new Ship(this.scene, this.world.noise, this.world.shared);
     this.parker = new ParkerProbe(this.scene);
     this.sparks = new Sparks(this.scene);
+    this.sparks.uniforms.uPxWorld = this.world.shared.uPxWorld;
     this.cockpit = new Cockpit();
     this.key = new DirectionalLight('#fff', 6);
     this.fill = new HemisphereLight('#fff', '#fff', 2.2);
@@ -475,7 +476,7 @@ export class Game {
         this.rig.shake = 1.4;
         const side = a.dist ? this.sideOf(a) : [0, 1];
         this.rig.jolt(-side[0], -side[1], 0.45);
-        this.cockpit.hit(Math.atan2(side[1], side[0])); this.cockpit.flash = 1;
+        this.cockpit.hit();
         this.sparks.burst(s.x + side[0] * 0.5, s.y + side[1] * 0.5, 0, 90, { color: '#ff7a2a', speed: 15, life: 0.9, size: 30, gain: 4 });
         au.sfx('hit', { pan: side[0] });
         this.dilate(0.3, 0.16);
@@ -576,17 +577,17 @@ export class Game {
       case 'breach':
         this.state = 'dying'; this.stateTime = 0;
         this.input.active = false;
-        this.fx.edge = 1; this.fx.flash = calm ? 0.25 : 0.75; this.flashColor = '#fff0d0';
+        this.fx.edge = 1; this.fx.flash = calm ? 0.25 : 1; this.flashColor = '#ffe2b0';
         this.blast = { t: 0, x: s.x, y: s.y };
         this.rig.shake = 2.2;
-        if (this.view === 'cockpit') { this.view = 'chase'; this.keepView = true; this.rig.glide(0.7); }
+        if (this.view === 'cockpit') { this.view = 'chase'; this.keepView = true; this.rig.glide(0); }
         this.pipe.shockwave(...this.shipOnScreen(), calm ? 0.8 : 2, 1.4, 1.6);
         this.sparks.clear();
-        this.sparks.burst(s.x, s.y, 0, 420, { color: '#ffd9a0', speed: 11, life: 1.7, size: 26, gain: 6, drag: 1.5 });
-        this.sparks.burst(s.x, s.y, 0, 260, { color: '#ff5a1f', speed: 5, life: 2.2, size: 34, gain: 4, drag: 1.1 });
+        this.sparks.burst(s.x, s.y, 0, 420, { color: '#ffd9a0', speed: 18, life: 1.5, size: 20, gain: 9, drag: 1.7 });
+        this.sparks.burst(s.x, s.y, 0, 260, { color: '#ff5a1f', speed: 9, life: 2.2, size: 22, gain: 8, drag: 1.2 });
         this.ship.visible = false;
         this.slow = 0.35; this.slowHold = 1.1;
-        this.hud.banner(null); this.hud.hint(null);
+        this.hud.banner(null); this.hud.hint(null); this.hud.end();
         au.sfx('breach'); au.boost(false); au.music.setMood('over');
         this.input.rumble(1, 700);
         this.say('Escudo rompido');
@@ -597,7 +598,7 @@ export class Game {
         this.touched = d.finish >= SUN.diveLength * 0.999;
         this.field.clear(0, Infinity);
         this.pose = POSES.outro;
-        this.hud.banner(null); this.hud.hint(null);
+        this.hud.banner(null); this.hud.hint(null); this.hud.end();
         if (this.touched) { this.rig.shake = 1.2; au.sfx('gate'); this.say('Você tocou o Sol'); } else { this.hud.card('Missão cumprida', this.mode.mission?.name ?? '', 2.6); this.say('Missão cumprida'); }
         this.rig.glide(this.touched ? 2.2 : 1.5);
         au.sfx('milestone'); au.boost(false); au.music.setMood('menu');
@@ -763,7 +764,7 @@ export class Game {
     }
     b.end();
     this.exhaust(dt, body, boost, heat, inside || menu);
-    this.sparks.uniforms.uScale.value = this.pxHeight / 900 * 8;
+    this.sparks.uniforms.uScale.value = this.pxHeight / 900 * 6;
     // Debris keeps most of the ship's own speed instead of rushing the camera.
     this.sparks.update(dt, this.state === 'dying' ? 1.5 : speed * 0.4, body);
 
@@ -814,7 +815,7 @@ export class Game {
 
   present(dt, real, { inside, heat, boost, speedN, storm, depth, radii, zone, live, menu }) {
     const d = this.dive, u = this.pipe.uniforms, fx = this.fx, cam = this.rig.cam, w = this.world, calm = this.rig.calm;
-    fx.flash = damp(fx.flash, 0, 3.6, real);
+    fx.flash = damp(fx.flash, 0, 5, real);
     fx.edge = damp(fx.edge, 0, 2.6, real);
     fx.aberration = damp(fx.aberration, 0, 5, real);
     if (this.state === 'outro' && this.touched) fx.flash = Math.max(fx.flash, smoothstep(0.8, 3.0, this.stateTime) * 0.96);

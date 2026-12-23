@@ -51,10 +51,14 @@ export class HUD {
 
   show(on) { this.root.hidden = !on; }
 
+  // The dive is over: instruments bow out and leave the picture alone.
+  end() { this.root.classList.add('ending'); }
+
   // info: { goalText, goalDepth, record, pulse, touch }
   start(info) {
     this.cache = {};
     this.info = info;
+    this.root.classList.remove('ending');
     this.flag.hidden = info.goalDepth === null;
     if (info.goalDepth !== null) this.flag.style.left = `${info.goalDepth * 100}%`;
     this.record.hidden = !info.record;

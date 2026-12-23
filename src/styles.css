@@ -73,6 +73,9 @@ kbd { display: inline-block; min-width: 1.7em; padding: .05em .45em; border: 1px
 .hud-buttons button { width: 44px; height: 44px; display: grid; place-items: center; pointer-events: auto; color: var(--ink); filter: drop-shadow(0 1px 2px rgb(0 0 0 / .8)); }
 .hud-buttons button:hover { color: var(--ui); }
 
+.ending > :not(.card) { opacity: 0; transition: opacity .45s; }
+.ending button { pointer-events: none; }
+
 .card { top: 25%; left: 0; right: 0; display: grid; justify-items: center; gap: 4px; padding: 0 24px; text-align: center; animation: card var(--t) both; }
 .card strong { font: 900 clamp(46px, 8.4vw, 118px)/.86 var(--display); letter-spacing: -.005em; }
 .card span { max-width: 34em; font-size: clamp(15px, 1.4vw, 19px); text-wrap: balance; }
@@ -127,6 +130,7 @@ kbd { display: inline-block; min-width: 1.7em; padding: .05em .45em; border: 1px
 [data-view="cockpit"] .gauges, [data-view="cockpit"] .radar, [data-view="cockpit"] .hud-left, [data-view="cockpit"] .hud-dist > span { display: none; }
 [data-view="cockpit"] .hud-dist p b { font-size: 34px; }
 [data-view="cockpit"] .hud-dist strong { margin-top: 4px; font-size: 17px; }
+@media (min-aspect-ratio: 4/5) and (min-height: 600px) { [data-view="cockpit"] .hud-dist { display: none; } }
 
 /* --- menus ---------------------------------------------------------------- */
 
@@ -323,7 +327,7 @@ input[type="range"] { width: 190px; height: 30px; accent-color: var(--ui); backg
   .hud-left { bottom: calc(var(--b) + 48px); }
   .touch { bottom: calc(var(--b) + 56px); }
   [data-view="cockpit"] .touch { bottom: var(--b); grid-template-columns: repeat(3, auto); }
-  [data-view="cockpit"] .touch button { grid-row: 1; grid-column: auto; }
+  [data-view="cockpit"] .touch button { grid-row: 1 !important; grid-column: auto !important; }
 }
 
 @media (max-height: 460px) {

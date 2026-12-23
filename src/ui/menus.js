@@ -269,14 +269,14 @@ export class Menus {
       row('Reduzir tremores e clarões', 'Menos movimento de câmera e luz piscando', onoff('calm')),
       row('Guia de rota', 'Mostra o caminho livre, com o computador de rota instalado', onoff('guide')),
       row('Voz do computador', 'Depende das vozes do seu navegador', onoff('voice', (v) => { if (v) { g.audio.voiceOn = true; g.audio.say('Computador de bordo ativo'); } })),
-      row('Apagar progresso', 'Missões, melhorias e registros', el('button.danger', { onclick: (e) => { if (!sure) { sure = true; e.currentTarget.textContent = 'Confirmar'; return; } g.save.reset(); g.applyLivery(); this.stack = []; this.show('title'); } }, 'Apagar'))));
+      row('Apagar progresso', 'Missões, melhorias e registros', el('button.danger', { onclick: (e) => { if (!sure) { sure = true; e.currentTarget.textContent = 'Confirmar'; return; } g.save.reset(); g.applyLivery(); this.stack = []; this.show('title'); } }, 'Apagar')),
+      g.touchDevice ? null : [el('h3.sub', {}, 'Controles'), this.keys(true)]));
   }
 
   // --- pause -----------------------------------------------------------------------------------------------
 
   pause() {
-    const g = this.game, touch = g.touchDevice, k = (t) => el('kbd', {}, t);
-    const m = g.mode?.mission;
+    const g = this.game, touch = g.touchDevice, m = g.mode?.mission;
     return el('section', {}, el('div.col', {},
       el('h2.big', {}, 'Pausado'),
       m ? el('p.lead', {}, m.brief) : null,
@@ -285,13 +285,18 @@ export class Menus {
         el('button.link', { onclick: () => { this.hide(); g.state = 'menu'; g.audio.duck(false); g.play(g.mode); } }, el('span', {}, 'Recomeçar')),
         el('button.link', { onclick: () => this.show('settings') }, el('span', {}, 'Ajustes')),
         el('button.link', { onclick: () => { this.hide(); g.abandon(); } }, el('span', {}, 'Encerrar mergulho'))),
-      touch ? null : el('dl.keys', {},
-        el('dt', {}, 'Mouse ou ', k('W'), k('A'), k('S'), k('D')), el('dd', {}, 'pilotar'),
-        el('dt', {}, k('Espaço'), ' ou botão esquerdo'), el('dd', {}, 'acelerar'),
-        el('dt', {}, k('E'), ' ou botão direito'), el('dd', {}, 'escudo magnético'),
-        g.dive.load.pulse ? [el('dt', {}, k('Q')), el('dd', {}, 'pulso magnético')] : null,
-        el('dt', {}, k('C')), el('dd', {}, 'trocar de câmera'),
-        el('dt', {}, k('M')), el('dd', {}, 'som'))));
+      touch ? null : this.keys(g.dive.load.pulse)));
+  }
+
+  keys(pulse) {
+    const k = (t) => el('kbd', {}, t);
+    return el('dl.keys', {},
+      el('dt', {}, 'Mouse ou ', k('W'), k('A'), k('S'), k('D')), el('dd', {}, 'pilotar'),
+      el('dt', {}, k('Espaço'), ' ou botão esquerdo'), el('dd', {}, 'acelerar'),
+      el('dt', {}, k('E'), ' ou botão direito'), el('dd', {}, 'escudo magnético'),
+      pulse ? [el('dt', {}, k('Q')), el('dd', {}, 'pulso magnético')] : null,
+      el('dt', {}, k('C')), el('dd', {}, 'trocar de câmera'),
+      el('dt', {}, k('M')), el('dd', {}, 'som'));
   }
 
   // --- results ----------------------------------------------------------------------------------------------

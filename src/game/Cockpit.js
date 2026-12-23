@@ -6,7 +6,7 @@ import {
 } from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { TAU, clamp, clamp01, damp, lerp, noise1, smoothstep } from '../core/math.js';
+import { TAU, clamp, damp, lerp, noise1 } from '../core/math.js';
 import { CenterScreen, NavScreen, SystemsScreen, paintDial } from './screens.js';
 
 const FOV = 58;
@@ -56,8 +56,8 @@ function frame(x, y, lift = 0, spin = 0) {
 // The cabin of Ícaro-1, seen by its pilot. It lives in its own scene with its
 // own camera and lights and is drawn over the finished frame at full canvas
 // resolution, so instruments stay sharp even when the world renders at half
-// size. Nothing is drawn over the view ahead except thin cracks after a hit,
-// and those stay near the edges and seal themselves.
+// size. Nothing is ever drawn over the glass: damage shows on the instruments and
+// in the cabin light, never between the pilot and the way ahead.
 export class Cockpit {
   constructor() {
     this.scene = new Scene();
@@ -80,7 +80,6 @@ export class Cockpit {
     this.buildInstruments();
     this.buildControls();
     this.buildTrinkets();
-    this.buildCracks();
     this.resize(16 / 9);
   }
 
@@ -501,49 +500,6 @@ export class Cockpit {
     this.cabin.add(this.charm);
   }
 
-  // Hairline cracks near the edge of the glass; each heals after a while.
-  buildCracks() {
-    this.crackCanvas = document.createElement('canvas');
-    this.crackCanvas.width = 1024; this.crackCanvas.height = 576;
-    this.crackTex = new CanvasTexture(this.crackCanvas);
-    this.crackTex.colorSpace = SRGBColorSpace;
-    this.cracks = [];
-    this.crackMesh = new Mesh(new PlaneGeometry(1, 1), new MeshBasicMaterial({ map: this.crackTex, transparent: true, depthWrite: false, toneMapped: false }));
-    this.crackMesh.position.z = -1.05;
-    this.crackMesh.visible = false;
-    this.cabin.add(this.crackMesh);
-  }
-
-  crack(side) {
-    const a = side + (Math.random() - 0.5) * 0.7;
-    const x = 0.5 + Math.cos(a) * 0.485, y = 0.5 - Math.sin(a) * 0.465;
-    const arms = [];
-    for (let i = 0; i < 8; i++) {
-      let ang = (i / 8) * TAU + Math.random() * 0.5, px = x * 1024, py = y * 576;
-      const pts = [[px, py]], n = 3 + ((Math.random() * 4) | 0);
-      for (let k = 0; k < n; k++) { ang += (Math.random() - 0.5) * 0.7; const l = 9 + Math.random() * 20; px += Math.cos(ang) * l; py += Math.sin(ang) * l; pts.push([px, py]); }
-      arms.push(pts);
-    }
-    this.cracks.push({ arms, t: 0, life: 5 });
-    if (this.cracks.length > 3) this.cracks.shift();
-    this.paintCracks();
-  }
-
-  paintCracks() {
-    const g = this.crackCanvas.getContext('2d');
-    g.clearRect(0, 0, 1024, 576);
-    for (const c of this.cracks) {
-      const k = 1 - c.t / c.life;
-      g.lineJoin = 'round';
-      for (const pts of c.arms) for (const [w, style] of [[2.6, `rgba(0,0,0,${0.3 * k})`], [1.1, `rgba(235,248,255,${0.7 * k})`]]) {
-        g.lineWidth = w; g.strokeStyle = style;
-        g.beginPath(); pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.stroke();
-      }
-    }
-    this.crackTex.needsUpdate = true;
-    this.crackMesh.visible = this.cracks.length > 0;
-  }
-
   // --- life ----------------------------------------------------------------------------
 
   resize(aspect) {
@@ -553,8 +509,7 @@ export class Cockpit {
     if (aspect < 0.8) this.camera.setViewOffset(aspect, 1, 0, 0.1, aspect, 1); else this.camera.clearViewOffset();
     this.camera.updateProjectionMatrix();
     this.buildFrame(aspect);
-    const th = Math.tan((FOV * Math.PI) / 360), h = 1.05 * th * 2;
-    this.crackMesh.scale.set(h * aspect, h, 1);
+    const th = Math.tan((FOV * Math.PI) / 360);
     this.charm.position.set(Math.min(0.5, 0.66 * th * aspect), 0.98 * th * 0.965, -0.9);
   }
 
@@ -570,9 +525,9 @@ export class Cockpit {
     this.mats.suit.color.set(l.band).multiplyScalar(0.85);
   }
 
-  hit(side = Math.random() * TAU) { this.alarm = 1; this.crack(side); }
+  hit() { this.alarm = 1; this.flash = 1; }
 
-  reset() { this.cracks.length = 0; this.paintCracks(); this.alarm = 0; }
+  reset() { this.alarm = 0; }
 
   // s: everything the instruments show, plus how the ship is moving.
   update(dt, s) {
@@ -629,12 +584,6 @@ export class Cockpit {
     p.z += p.vz * dt; p.x += p.vx * dt;
     this.charm.rotation.set(p.x + Math.sin(s.time * 0.9) * 0.03, Math.sin(s.time * 0.5) * 0.6, p.z + Math.sin(s.time * 1.3) * 0.03);
 
-    if (this.cracks.length) {
-      const before = Math.floor(this.cracks[0].t * 5);
-      for (const x of this.cracks) x.t += dt;
-      while (this.cracks.length && this.cracks[0].t >= this.cracks[0].life) this.cracks.shift();
-      if (!this.cracks.length || Math.floor(this.cracks[0].t * 5) !== before) this.paintCracks();
-    }
 
     // One screen repaints per frame: plenty for the eye, light on the GPU.
     const scr = this.screens[this.turn];
