@@ -110,27 +110,32 @@ export class StrandBatch extends Batch {
           vec3 p, n, k; float len;
           curve(iA, iB, iE.xy, t, p, n, k, len);
           float h = iC.y + iC.z * t * 6.2831853 + uTime * iB.w;
-          // Full circles wobble in whole waves, so their ends always meet.
+          // Full circles wobble in whole waves, and carry a whole number of
+          // noise tiles (one every 1 / 0.07 units), so their ends always meet.
           bool closed = iB.y < 0.5 && abs(iA.z) > 6.28;
           float wob = sin((closed ? t * 18.849556 : t * len * 1.1) + uTime * 2.3 + iB.z * 40.0) * 0.05;
           p += (cos(h) * n + sin(h) * k) * iC.x + n * wob;
           // root 1 grows from its base (jets); root 2 also thins at both ends.
           float taper = iE.w < 0.5 ? 1.0 : iE.w < 1.5 ? smoothstep(0.0, 0.5, t) : smoothstep(0.0, 0.2, t) * smoothstep(1.0, 0.8, t);
-          float r = iC.w * mix(iD.z, iD.w, t) * (iE.w > 1.5 ? 0.3 + 0.7 * taper : taper);
+          // The tubes are solid: one that is fading out thins away instead of
+          // turning into a dark wire.
+          float lit = smoothstep(0.0, 0.9, iD.y);
+          float r = iC.w * mix(iD.z, iD.w, t) * (iE.w > 1.5 ? 0.3 + 0.7 * taper : taper) * lit;
           float cold = iE.w > 1.5 ? 1.0 - taper : 0.0;           // thin ends glow like embers
           // Beams along the flight path slim down beside the camera.
           if (iB.y > 1.5) r *= smoothstep(-2.0, 16.0, length(p - cameraPosition));
           // A tube thinner than a pixel would break up into dots. Far ones are
           // held at that width; tapering ends are cut to a clean point instead.
           float px = uPxWorld * length(p - cameraPosition);
-          r = taper < 0.99 && r < 0.45 * px ? 0.0 : max(r, 0.85 * px);
+          r = taper * lit < 0.99 && r < 0.45 * px ? 0.0 : max(r, 0.85 * px);
           vec3 nn = cos(ang) * n + sin(ang) * k;
           p = applyBend(p + nn * r);
           vN = nn; vV = cameraPosition - p;
           // Plasma sweeping past the lens cools to ember red instead of
           // blowing the picture out to white.
           float near = smoothstep(1.0, 12.0, length(vV));
-          vS = vec4(t * len, iB.z, iD.x + uHue * 0.5 - 0.34 * (1.0 - near) - 0.4 * cold, iD.y * (0.4 + 0.6 * near) * (1.0 - 0.9 * cold));
+          float run = closed ? t * max(floor(len * 0.07 + 0.5), 1.0) / 0.07 : t * len;
+          vS = vec4(run, iB.z, iD.x + uHue * 0.5 - 0.34 * (1.0 - near) - 0.4 * cold, max(iD.y, 0.7) * (0.4 + 0.6 * near) * (1.0 - 0.9 * cold));
           vTint = vec4(iE.z, cos(ang), sin(ang), 1.0 - smoothstep(6.0, 45.0, length(vV)));
           gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
         }
@@ -143,7 +148,7 @@ export class StrandBatch extends Batch {
           float facing = abs(dot(normalize(vN), normalize(vV)));
           float flow = texture2D(tNoise, vec2(vS.x * 0.07 - uTime * 0.45, vS.y)).g;
           // Up close the surface resolves into fibres streaming along the tube.
-          float fibre = texture2D(tNoise, vec2(vS.x * 0.16 - uTime * 0.8 + vTint.z * 0.05, vTint.y * 0.13 + vS.y * 3.0)).g - 0.45;
+          float fibre = texture2D(tNoise, vec2(vS.x * 0.14 - uTime * 0.8 + vTint.z * 0.05, vTint.y * 0.13 + vS.y * 3.0)).g - 0.45;
           float t = vS.z + 0.24 * facing + 0.34 * (flow - 0.45) + 0.6 * fibre * vTint.w;
           vec3 c = plasmaRamp(t);
           // tint > 0 swaps the plasma ramp: 1 mint, 2 blue, 3 the region's accent.
@@ -198,6 +203,7 @@ export class GlowBatch extends Batch {
         attribute vec4 iA, iB, iC, iD, iE;
         uniform float uTime, uHue;
         varying vec4 vS; varying vec2 vT;
+        float ramp(float edge, float x) { return edge > 0.0 ? smoothstep(0.0, edge, x) : 1.0; }
         vec3 lane(float t) {
           vec3 p, n, k; float len;
           curve(iA, iB, iE.xy, t, p, n, k, len);
@@ -214,9 +220,10 @@ export class GlowBatch extends Batch {
             ends = dim * smoothstep(iD.z, iD.z + 20.0, length(p - cameraPosition)) * (1.0 - smoothstep(0.75, 1.0, t));
           } else {
             curve(iA, iB, iE.xy, t, p, n, k, len);
-            gl_Position = projectionMatrix * viewMatrix * vec4(applyBend(p + n * position.y * iC.w), 1.0);
-            ends = smoothstep(0.0, iD.z, t) * smoothstep(1.0, 1.0 - iD.w, t);
-            ends *= 0.3 + 0.7 * smoothstep(1.0, 12.0, length(p - cameraPosition));
+            float dist = length(p - cameraPosition);
+            float w = max(iC.w, 2.0 * uMinPx * uPxWorld * dist);
+            gl_Position = projectionMatrix * viewMatrix * vec4(applyBend(p + n * position.y * w), 1.0);
+            ends = iC.w / w * ramp(iD.z, t) * ramp(iD.w, 1.0 - t) * (0.3 + 0.7 * smoothstep(1.0, 12.0, dist));
           }
           vS = vec4(position.y, iD.x + uHue, iD.y * ends, iB.w * ends);
           vT = vec2(iE.z, t);

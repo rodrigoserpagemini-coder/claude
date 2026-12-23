@@ -1,67 +1,70 @@
+import { SUN } from '../config.js';
+
 const KEY = 'mergulho-solar:save';
 
-const DEFAULTS = {
-  v: 3,
-  gb: 0,                    // science data available to spend in the hangar
-  levels: {},               // upgrade id → level
-  stars: {},                // mission id → [bool, bool, bool]
-  badges: {},               // achievement id → timestamp
-  livery: 'icaro',
-  best: null,               // closest full dive: { radii, points, time, date }
-  bestPoints: 0,
-  deepest: 20,              // closest point in any mode; unlocks starting regions
-  daily: {},                // day → { points, radii, tries }
-  dives: [],                // recent history: { r, p, m, won, d }
-  totals: { dives: 0, data: 0, time: 0, grazes: 0, hits: 0, uplinks: 0, storms: 0 },
-  seen: {},                 // one-time hints already shown
-  settings: {
-    quality: 'auto', music: 0.7, sfx: 0.85, muted: false, sens: 1, invertY: false,
-    calm: false, voice: false, guide: true, view: 'chase',
-  },
-};
+// The saved game, field by field. Each reader takes whatever was stored and
+// returns something valid, so a damaged or hand-edited save loses only what
+// makes no sense and never stops the game from opening. Reading an empty object
+// gives a fresh start.
+const number = (or, lo = 0, hi = 1e15) => (v) => (Number.isFinite(v) ? Math.min(Math.max(v, lo), hi) : or);
+const flag = (or) => (v) => (typeof v === 'boolean' ? v : or);
+const oneOf = (or, ...more) => (v) => ([or, ...more].includes(v) ? v : or);
+const plain = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+const record = (fields) => (v) => { const o = plain(v); return Object.fromEntries(Object.entries(fields).map(([k, read]) => [k, read(o[k])])); };
+const map = (read) => (v) => Object.fromEntries(Object.entries(plain(v)).map(([k, x]) => [k, read(x)]).filter(([, x]) => x !== null));
+const list = (read) => (v) => (Array.isArray(v) ? v : []).map(read).filter((x) => x !== null);
+const having = (key, read) => (v) => (Number.isFinite(v?.[key]) ? read(v) : null);
 
-const clone = (o) => JSON.parse(JSON.stringify(o));
+const count = number(0), radii = number(SUN.startRadii, 1, SUN.startRadii);
+
+const read = record({
+  v: () => 3,
+  gb: count,                                        // science data to spend in the hangar
+  levels: map(number(0, 0, 9)),                     // upgrade id → level
+  stars: map((v) => (Array.isArray(v) ? [0, 1, 2].map((i) => !!v[i]) : null)),
+  badges: map(number(null)),                        // achievement id → when
+  livery: (v) => (typeof v === 'string' ? v : 'icaro'),
+  best: having('radii', record({ radii, points: count, time: count, date: count })),   // closest full dive
+  bestPoints: count,
+  deepest: radii,                                   // in any mode; unlocks starting regions
+  daily: map(having('points', record({ points: count, radii: number(99), tries: count }))),
+  dives: list(having('r', record({ r: radii, p: count, m: oneOf('free', 'mission', 'daily'), won: flag(false), d: count }))),
+  totals: record({ dives: count, data: count, time: count, grazes: count, hits: count, uplinks: count, storms: count }),
+  settings: record({
+    quality: oneOf('auto', 'low', 'medium', 'high', 'ultra'), view: oneOf('chase', 'cockpit'),
+    music: number(0.7, 0, 1), sfx: number(0.85, 0, 1), sens: number(1, 0.5, 2),
+    muted: flag(false), invertY: flag(false), calm: flag(false), voice: flag(false), guide: flag(true),
+  }),
+});
 
 // Progress lives in the browser. When storage is blocked (private windows,
 // embedded pages) the game still runs and simply forgets on reload.
 export class Save {
   constructor() {
-    this.data = clone(DEFAULTS);
-    const raw = this.read(KEY);
-    if (raw && raw.v === 3) this.merge(raw);
-    else {
-      this.migrate();
-      this.data.settings.calm = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    }
+    const raw = this.load(KEY);
+    this.data = read(raw);
+    if (raw?.v === 3) return;
+    this.migrate();
+    this.data.settings.calm = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   }
 
-  read(key) {
+  load(key) {
     try { const v = localStorage.getItem(key); return v == null ? null : JSON.parse(v); } catch { return null; }
-  }
-
-  merge(raw) {
-    const d = this.data;
-    for (const k of Object.keys(d)) {
-      if (raw[k] === undefined || raw[k] === null) continue;
-      if (typeof d[k] === 'object' && d[k] && !Array.isArray(d[k])) Object.assign(d[k], raw[k]);
-      else d[k] = raw[k];
-    }
   }
 
   // Bring over records from the first versions of the game.
   migrate() {
-    const log = this.read('mergulho-solar:log');
+    const log = this.load('mergulho-solar:log');
     if (Array.isArray(log) && log.length) {
-      const radii = log.map((e) => e?.radii).filter((r) => Number.isFinite(r) && r > 1 && r <= 20);
-      if (radii.length) {
-        const best = Math.min(...radii);
+      const past = log.map((e) => e?.radii).filter((r) => Number.isFinite(r) && r > 1 && r <= SUN.startRadii);
+      if (past.length) {
+        const best = Math.min(...past);
         this.data.best = { radii: best, points: 0, time: 0, date: Date.now() };
         this.data.deepest = best;
-        this.data.dives = radii.slice(-8).map((r) => ({ r, p: 0, m: 'free', won: false, d: 0 }));
+        this.data.dives = past.slice(-8).map((r) => ({ r, p: 0, m: 'free', won: false, d: 0 }));
       }
     }
-    const view = this.read('mergulho-solar:view');
-    if (view === 'cockpit') this.data.settings.view = 'cockpit';
+    if (this.load('mergulho-solar:view') === 'cockpit') this.data.settings.view = 'cockpit';
   }
 
   write() {
@@ -69,9 +72,7 @@ export class Save {
   }
 
   reset() {
-    const { settings } = this.data;
-    this.data = clone(DEFAULTS);
-    this.data.settings = settings;
+    this.data = { ...read(), settings: this.data.settings };
     this.write();
   }
 }

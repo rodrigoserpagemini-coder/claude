@@ -173,7 +173,7 @@ export class Events {
       for (let i = 0; i < 9; i++) {
         const z = -(((i * 12 - time * 30) % 108) + 108) % 108;
         const g = appear * hot * pulse * smoothstep(-108, -30, z);
-        if (g > 0.02) b.strands.push(0, R, 0, TAU, 0, z, { cx: e.x, cy: e.y, tint: 2, r: 0.03, gain: 1.1 * g, seed: i * 0.1, hue: 0.5 });
+        if (g > 0.02) b.glow.push(0, R, 0, TAU, 0, z, { cx: e.x, cy: e.y, tint: 2, width: 0.13, gain: 2.4 * g, dark: 0, e0: 0, e1: 0 });
       }
       b.glow.push(2, e.x, e.y, 12, -190, 0, { tint: 2, width: R * 1.3, gain: 0.34 * appear * hot, dark: 0, e0: 5 });
       for (let i = 0; i < 4; i++) {

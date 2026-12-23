@@ -176,7 +176,7 @@ export class Music {
     const o = this.osc('sine', 150, t, t + 0.4, this.env(t, 0.002, vol, 0.04, 0.3, this.drums));
     o.frequency.exponentialRampToValueAtTime(46, t + 0.11);
     const p = this.pump.gain;
-    p.setValueAtTime(lerp(1, 0.5, this.level), t); p.linearRampToValueAtTime(1, t + 0.24);
+    p.setValueAtTime(1, t); p.linearRampToValueAtTime(lerp(1, 0.5, this.level), t + 0.006); p.linearRampToValueAtTime(1, t + 0.24);
   }
 
   burst(t, type, freq, q, vol, dur) {
