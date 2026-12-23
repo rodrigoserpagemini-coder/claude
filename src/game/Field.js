@@ -323,11 +323,12 @@ export class Field {
     else this.events.onPass(it, d);
   }
 
-  // Dissolves every hazard within `range` ahead. Returns how many.
-  clearAhead(range) {
+  // Dissolves the hazards between two distances ahead. Returns how many.
+  clear(from, to) {
     let n = 0;
     for (const it of this.items) {
-      if (it.lethal && !it.done && !it.cleared && it.at - this.travel < range) { it.cleared = true; it.clearedAt = this.travel; n++; }
+      const d = it.at - this.travel;
+      if (it.lethal && !it.done && !it.cleared && d >= from && d < to) { it.cleared = true; it.clearedAt = this.travel; n++; }
     }
     return n;
   }

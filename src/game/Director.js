@@ -11,7 +11,7 @@ import { Field } from './Field.js';
 const TEMPO = [[1.25, 1.0], [1.05, 0.9], [0.98, 0.82], [0.9, 0.76], [0.82, 0.66]];
 
 const MIX = [
-  { filament: 3, plasmoid: 2.4, arc: 1.4, weave: 0.6, rings: 1.3 },
+  { filament: 3, plasmoid: 2.4, arc: 1.4, weave: 0.35, rings: 1.3 },
   { arc: 3, filament: 1.4, cross: 1.5, plasmoid: 1.6, rotor: 1.3, weave: 0.8, curtain: 0.8, rings: 0.8 },
   { arc: 2, doubleArc: 2.2, spiral: 1.5, curtain: 1.8, gauntlet: 1.4, cross: 1, rings: 0.8, helix: 0.6 },
   { rotor: 1.8, curtainRun: 1.5, helix: 1.4, cross: 1.4, doubleArc: 1.2, spiral: 1.2, gauntlet: 1.4, weave: 1, rings: 0.8 },
@@ -87,7 +87,7 @@ export class Director {
     }
   }
 
-  // ctx: { travel, time, speed, zone, depth, storm, calm, progress }
+  // ctx: { travel, time, speed, zone, depth, storm, quiet, calm, progress }
   update(ctx) {
     while (ctx.travel >= this.next) this.wave(ctx);
   }
@@ -117,6 +117,15 @@ export class Director {
       }
       if (rng.chance(0.3)) this.field.add(Field.pickup('orb', at, p.x, p.y));
       this.next += 0.44 * v * this.tempo;
+      return;
+    }
+
+    if (ctx.quiet) {
+      // A flare is a duel with its beams: only loose supplies in the way.
+      const p = this.step(at, 2.2);
+      if (rng.chance(0.3)) this.drop(rng.chance(0.65) ? 'crystal' : 'cell', at, p);
+      else this.trail(3);
+      this.next += 1.1 * v;
       return;
     }
 
@@ -174,14 +183,14 @@ export class Director {
       }
       case 'weave': {
         // Slalom between parallel threads.
-        const psi = rng.range(0, TAU), n = rng.int(4, 5), gap = Math.max(beat * 0.62, 0.5);
+        const psi = rng.range(0, TAU), n = rng.int(4, 5), gap = Math.max(beat * 0.85, 0.62);
         let side = rng.sign();
         for (let i = 0; i < n; i++) {
           const t = S(i * gap);
           const x = Math.cos(psi) * side * 1.7, y = Math.sin(psi) * side * 1.7;
           this.mark(t, x, y);
           this.field.add(Field.filament(t, psi, -side * 0.35));
-          this.field.add(Field.filament(t + 2, psi, -side * 2.6));
+          if (ctx.zone > 0) this.field.add(Field.filament(t + 2, psi, -side * 2.6));
           if (i) this.trail(2);
           side = -side;
         }

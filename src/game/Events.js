@@ -55,7 +55,7 @@ export class Events {
   start(kind, zone) {
     const seed = this.rng.range(1, 900);
     const life = { storm: 9, uplink: 11, comet: 11, flare: 9.5 }[kind];
-    this.now = { kind, seed, phase: 'warn', t: 0, warn: kind === 'storm' ? 3.4 : 2.6, life, hold: 0, need: 3.2, shot: 0, x: 0, y: 0, inside: false, station: DSN[this.rng.int(0, 2)] };
+    this.now = { kind, seed, phase: 'warn', t: 0, warn: kind === 'storm' || kind === 'flare' ? 3.4 : 2.6, life, hold: 0, need: 3.2, shot: 0, x: 0, y: 0, inside: false, station: DSN[this.rng.int(0, 2)] };
     this.last = kind;
     this.count++;
     this.hooks.onWarn(this.now, zone);
@@ -92,7 +92,7 @@ export class Events {
       l.t += dt;
       const firing = l.t > l.charge && l.t < l.charge + l.burn;
       if (firing && !l.fired) { l.fired = true; this.hooks.onFire(l); }
-      if (firing && Math.hypot(ctx.ship.x - l.x, ctx.ship.y - l.y) < LANE + WORLD.shipRadius * 0.7) this.hooks.onBurn(l);
+      if (firing && Math.hypot(ctx.ship.x - l.x, ctx.ship.y - l.y) < LANE + WORLD.shipRadius * 0.5) this.hooks.onBurn(l);
       if (l.t > l.charge + l.burn + 0.5) this.lanes.splice(i, 1);
     }
   }
@@ -110,10 +110,10 @@ export class Events {
     } else if (e.kind === 'flare') {
       e.shot -= dt;
       if (e.shot <= 0 && e.t < e.life - 1.4) {
-        e.shot = lerp(1.5, 1.05, clamp01(ctx.depth));
+        e.shot = lerp(1.7, 1.25, clamp01(ctx.depth));
         // One beam aims at the ship; sometimes another guards the far side.
         this.lane(ctx.ship.x, ctx.ship.y);
-        if (this.rng.chance(0.35 + 0.4 * ctx.depth)) {
+        if (this.rng.chance(0.2 + 0.4 * ctx.depth)) {
           const a = Math.atan2(ctx.ship.y, ctx.ship.x) + Math.PI + this.rng.range(-0.8, 0.8);
           this.lane(Math.cos(a) * 2.8, Math.sin(a) * 2.8);
         }
@@ -135,19 +135,21 @@ export class Events {
         // Aiming: a closing ring and a hairline down the corridor.
         const p = l.t / l.charge;
         const blink = 0.55 + 0.45 * Math.sin(l.t * 34);
-        b.strands.push(2, x, y, 8, -230, 0, { r: 0.03, hue: 0.62, gain: 1.5 * blink, seed: l.seed });
+        b.strands.push(2, x, y, 8, -230, 0, { r: 0.045, hue: 0.62, gain: 2.2 * blink, seed: l.seed });
         b.glow.push(2, x, y, 12, -230, 0, { width: LANE * lerp(1.7, 1, p), hue: 0.26, gain: 0.16 + 0.3 * p, dark: 0, e0: 6 });
         for (let i = 0; i < 6; i++) {
           const z = 1 - ((i * 13 + time * 60) % 78);
-          b.strands.push(0, LANE * lerp(1.9, 1, p), 0, TAU, 0, z, { cx: x, cy: y, r: 0.035, hue: 0.55, gain: 1.3 * blink * smoothstep(-78, -30, z), seed: i });
+          b.strands.push(0, LANE * lerp(1.9, 1, p), 0, TAU, 0, z, { cx: x, cy: y, r: 0.045, hue: 0.6, gain: 1.9 * blink * smoothstep(-78, -30, z), seed: i });
         }
+        // The hoop around the target itself, at the ship's own depth.
+        b.strands.push(0, LANE * lerp(1.9, 1, p), 0, TAU, 0, 0, { cx: x, cy: y, r: 0.05, hue: 0.62, gain: 2.4 * blink, seed: 3 });
       } else {
         const f = l.t - l.charge;
         const k = smoothstep(0, 0.06, f) * smoothstep(l.burn + 0.3, l.burn, f);
         const pulse = 1 + Math.sin(time * 70) * 0.05;
         b.strands.push(2, x, y, 3, -250, 0, { r: LANE * 0.52 * k * pulse, hue: 0.92, gain: 2.6, seed: l.seed });
-        for (let i = 0; i < 5; i++) {
-          b.strands.push(2, x, y, 3, -250, 0, { helix: LANE * 0.8 * k, phase: i * 1.256, turns: 14, spin: 9, r: 0.09 * k, hue: 0.66, gain: 1.8, seed: l.seed + i });
+        for (let i = 0; i < 4; i++) {
+          b.glow.push(2, x, y, 6, -250, 0, { helix: LANE * 0.85 * k, phase: i * 1.571, turns: 3, spin: 9, width: 0.16 * k, hue: 0.7, gain: 1.6 * k, dark: 0, e0: 1.5 });
         }
         b.glow.push(2, x, y, 12, -250, 0, { width: LANE * 2.4 * k, hue: 0.48, gain: 1.2 * k, dark: 0.6 * k, e0: 1 });
       }
@@ -157,17 +159,25 @@ export class Events {
     if (!e) return;
     const appear = e.phase === 'warn' ? smoothstep(2.6, 0.4, e.warn) * 0.55 : smoothstep(0, 0.5, e.t) * smoothstep(e.life, e.life - 0.8, e.t) * 0.45 + 0.55;
     if (e.kind === 'uplink') {
-      const R = 1.55, hot = e.inside ? 1.6 : 1;
+      const R = 1.55, hot = e.inside ? 1.5 : 1;
       const pulse = 0.8 + 0.2 * Math.sin(time * 6);
-      for (let i = 0; i < 9; i++) {
-        // Ripples run outward, from the ship toward Earth behind it.
-        const z = 7 - ((i * 15 - time * 34) % 135 + 135) % 135;
-        const g = appear * hot * pulse * smoothstep(-128, -40, z) * smoothstep(1, -9, z);
-        if (g > 0.02) b.strands.push(0, R, 0, TAU, 0, z, { cx: e.x, cy: e.y, tint: 2, r: 0.04, gain: 1.1 * g, seed: i * 0.1, hue: 0.5 });
+      // A steady hoop at the ship's own depth marks where to stay; its second
+      // ring closes in as the transfer completes.
+      b.strands.push(0, R, 0, TAU, 0, 0, { cx: e.x, cy: e.y, tint: 2, r: 0.03, gain: 1.25 * appear * hot, hue: 0.5 });
+      b.glow.push(0, R, 0, TAU, 0, 0, { cx: e.x, cy: e.y, tint: 2, width: 0.4, gain: 0.7 * appear * hot * pulse, dark: 0.15, e0: 0, e1: 0 });
+      const left = 1 - clamp01(e.hold / e.need);
+      if (e.phase === 'live' && left > 0) {
+        b.strands.push(0, R * 0.86, Math.PI / 2, TAU * (1 - left), 0, 0, { cx: e.x, cy: e.y, tint: 1, r: 0.05, gain: 1.4 * appear, hue: 0.5 });
       }
-      b.glow.push(2, e.x, e.y, 12, -190, 0, { tint: 2, width: R * 1.3, gain: 0.3 * appear * hot, dark: 0, e0: 5 });
-      for (let i = 0; i < 3; i++) {
-        b.glow.push(2, e.x, e.y, 12, -190, 0, { tint: 2, helix: R, phase: i * 2.094, turns: 5, spin: -3.5, width: 0.07, gain: 1.5 * appear * hot, dark: 0, e0: 2 });
+      // Ripples run outward, from the ship toward Earth behind it.
+      for (let i = 0; i < 9; i++) {
+        const z = -(((i * 12 - time * 30) % 108) + 108) % 108;
+        const g = appear * hot * pulse * smoothstep(-108, -30, z);
+        if (g > 0.02) b.strands.push(0, R, 0, TAU, 0, z, { cx: e.x, cy: e.y, tint: 2, r: 0.03, gain: 1.1 * g, seed: i * 0.1, hue: 0.5 });
+      }
+      b.glow.push(2, e.x, e.y, 12, -190, 0, { tint: 2, width: R * 1.3, gain: 0.34 * appear * hot, dark: 0, e0: 5 });
+      for (let i = 0; i < 4; i++) {
+        b.glow.push(2, e.x, e.y, 12, -190, 0, { tint: 2, helix: R, phase: i * 1.571, turns: 3, spin: -3.5, width: 0.08, gain: 1.7 * appear * hot, dark: 0, e0: 2 });
       }
     } else if (e.kind === 'comet') {
       this.drawComet(b, e, time, appear);

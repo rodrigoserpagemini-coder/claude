@@ -33,8 +33,8 @@ export const SUN = {
 
 export const HEAT = {
   start: 12,
-  baseRate: 1.5,         // %/s at the start of a dive
-  depthRate: 1.7,        // extra %/s at full depth
+  baseRate: 1.7,         // %/s at the start of a dive
+  depthRate: 3.3,        // extra %/s at full depth
   boostRate: 2.0,        // extra %/s while boosting
   stormMult: 1.35,       // multiplier during a coronal mass ejection
   coolant: 20,
