@@ -1,23 +1,25 @@
 import { Vector2 } from 'three';
 
-// The tunnel is straight in simulation space. Everything ahead of the probe is
-// displaced sideways by bend * z², which reads on screen as a winding corridor
-// while collisions stay trivial (the probe sits at z = 0, where the offset is 0).
+// The corridor is straight in simulation space. Everything ahead of the ship is
+// displaced sideways by bend * z², which reads on screen as a winding route
+// while collisions stay trivial (the ship sits at z = 0, where the offset is 0).
 export const bendUniform = { value: new Vector2() };
 
-export function bendOffset(z) {
+export function bendOffset(z, out = [0, 0]) {
   const d = Math.min(z, 0);
   const k = d * d;
-  return [bendUniform.value.x * k, bendUniform.value.y * k];
+  out[0] = bendUniform.value.x * k;
+  out[1] = bendUniform.value.y * k;
+  return out;
 }
 
-// Drift the curvature from the distance travelled, so the path is deterministic
+// Drift the curvature from the distance travelled, so the route is deterministic
 // for a given run and always smooth.
-export function updateBend(travel) {
-  const s = travel * 0.0021;
+export function updateBend(travel, strength = 1) {
+  const s = travel * 0.0019;
   bendUniform.value.set(
-    0.00042 * Math.sin(s * 1.0) + 0.00018 * Math.sin(s * 2.7 + 1.3),
-    0.00032 * Math.sin(s * 0.83 + 2.1) + 0.00014 * Math.cos(s * 2.1)
+    (0.0004 * Math.sin(s) + 0.00017 * Math.sin(s * 2.7 + 1.3)) * strength,
+    (0.00026 * Math.sin(s * 0.83 + 2.1) + 0.00012 * Math.cos(s * 2.1)) * strength,
   );
 }
 

@@ -1,334 +1,359 @@
-import {
-  AdditiveBlending, ConeGeometry, CylinderGeometry, Group, IcosahedronGeometry, Mesh,
-  MeshStandardMaterial, OctahedronGeometry, SphereGeometry, Sprite, SpriteMaterial,
-  TorusGeometry,
-} from 'three';
+import { Color, CylinderGeometry, OctahedronGeometry } from 'three';
 import { WORLD } from '../config.js';
-import { bendOffset } from '../core/bend.js';
-import { distToSegment, rand, weighted, wrapAngle } from '../core/math.js';
-import { createGlowMaterial, createPlasmaMaterial } from '../fx/plasmaMaterial.js';
-import { glowTexture } from './Probe.js';
+import { TAU, clamp01, distToSegment, lerp, smoothstep, wrapAngle } from '../core/math.js';
+import { BlobBatch, CurtainBatch, GemBatch, GlowBatch, SpriteBatch, StrandBatch } from '../render/batches.js';
 
-const TUBE = 0.32;
+const TUBE = 0.3;              // collision radius of a plasma thread bundle
+const WALL = WORLD.tubeRadius + 0.6;
 
-// Wave mixes per zone (wind, outer, inner, chromo). Later zones are denser
-// and introduce their own hazards: double loops in the inner corona and
-// spicule clusters in the chromosphere.
-const MIX = [
-  { filament: 3.2, plasmoid: 2.2, arc: 0.8, cross: 0.4 },
-  { arc: 3, filament: 2.4, plasmoid: 2, cross: 1.2, gauntlet: 0.6 },
-  { arc: 2.4, doubleArc: 2.2, filament: 1.2, plasmoid: 1.4, cross: 1.4, gauntlet: 1.4 },
-  { spicules: 3.4, plasmoid: 1.8, arc: 1.2, doubleArc: 1, cross: 1 },
-];
-const SPACING = [36, 30, 25, 22];
+// The batches every moving thing is drawn with.
+export class FieldRenderer {
+  constructor(scene, noise, shared) {
+    // Hazards lean redder or whiter so they stand apart from each region.
+    this.look = { uHue: { value: 0 }, uAccent: { value: new Color('#ffcf87') } };
+    this.strands = new StrandBatch(noise, this.look);
+    this.glow = new GlowBatch(shared, this.look);
+    this.blobs = new BlobBatch(noise);
+    this.sprites = new SpriteBatch();
+    this.curtains = new CurtainBatch(noise);
+    const crystal = new OctahedronGeometry(0.42, 0);
+    crystal.scale(0.8, 1.35, 0.8);
+    this.crystals = new GemBatch(crystal, new Color(0.1, 0.8, 1.0));
+    this.cells = new GemBatch(new CylinderGeometry(0.34, 0.34, 0.5, 6), new Color(0.52, 0.28, 1.0));
+    this.all = [this.strands, this.glow, this.blobs, this.sprites, this.curtains, this.crystals, this.cells];
+    for (const b of this.all) scene.add(b.mesh);
+    this.threads = 5;          // threads per bundle, lowered on slow machines
+  }
 
-// Everything the probe flies through: coronal hazards and pickups.
-// Objects live in straight simulation space (x, y, z); rendering adds the bend.
+  begin(time) {
+    for (const b of this.all) {
+      b.begin();
+      if (b.uniforms?.uTime) b.uniforms.uTime.value = time;
+    }
+  }
+
+  end() { for (const b of this.all) b.end(); }
+
+  // A bundle of plasma threads twisted around a hot core, plus its glow.
+  bundle(type, a0, a1, a2, a3, z, k, { seed = 0, len = 8, size = 1, r0 = 1, r1 = 1, e0 = 0.03, e1 = 0.03, hue = 0, gain = 1, spin = 0.9 } = {}) {
+    const g = gainAt(k) * gain;
+    if (g <= 0.01) return;
+    this.strands.push(type, a0, a1, a2, a3, z, { seed, r: 0.115 * size, hue: 0.72 + hue, gain: 1.9 * g, r0, r1 });
+    const turns = Math.max(1, Math.round(len / 3.4));
+    for (let i = 0; i < this.threads; i++) {
+      this.strands.push(type, a0, a1, a2, a3, z, {
+        seed: seed + i * 0.17, helix: 0.21 * size, phase: (i / this.threads) * TAU, turns, spin,
+        r: (i % 2 ? 0.05 : 0.07) * size, hue: 0.46 + hue + (i % 2) * 0.08, gain: 1.35 * g, r0, r1,
+      });
+    }
+    this.glow.push(type, a0, a1, a2, a3, z, { width: 1.35 * size, hue: 0.4 + hue, gain: 0.85 * g, dark: 0.75 * clamp01(g), e0, e1 });
+  }
+}
+
+// Things fade out just after passing the ship, so nothing sweeps the camera.
+const fadeAt = (z) => smoothstep(4.6, 0.6, z);
+const gainAt = (k) => k;
+
+// Everything the ship meets. Objects are plain descriptions: where they cross
+// the ship's path (`at`, in travel units), how to measure the distance to them
+// in the corridor's cross-section, and how to draw themselves on the scene and
+// on the radar.
 export class Field {
-  constructor(scene, events) {
-    this.scene = scene;
+  constructor(events) {
     this.events = events;
     this.items = [];
-    this.nextWave = 60;
-
-    this.mats = {
-      arc: createPlasmaMaterial({ displace: 0.06, hue: 0.5, gain: 1.5, scale: 2.2 }),
-      filament: createPlasmaMaterial({ displace: 0.05, hue: 0.56, gain: 1.7, scale: 2.8 }),
-      plasmoid: createPlasmaMaterial({ displace: 0.32, hue: 0.42, gain: 1.4, scale: 0.9 }),
-      spicule: createPlasmaMaterial({ displace: 0.04, hue: 0.4, gain: 1.6, scale: 3.0 }),
-    };
-    this.glow = {
-      arc: createGlowMaterial({ hue: 0.5, gain: 0.9 }),
-      plasmoid: createGlowMaterial({ hue: 0.45, gain: 0.8, power: 1.6 }),
-      spicule: createGlowMaterial({ hue: 0.35, gain: 1.0 }),
-    };
-    this.mats.spicule.uniforms.uHue.value = 0.36;
-    this.geo = {
-      cap: new SphereGeometry(TUBE * 1.5, 16, 12),
-      filament: new CylinderGeometry(TUBE, TUBE, 1, 12, 24, true),
-      filamentGlow: new CylinderGeometry(TUBE * 2.6, TUBE * 2.6, 1, 12, 1, true),
-      plasmoid: new IcosahedronGeometry(1, 12),
-      plasmoidGlow: new IcosahedronGeometry(1.45, 3),
-      spicule: new ConeGeometry(0.42, 1, 12, 8, true),
-      spiculeGlow: new ConeGeometry(0.95, 1, 12, 1, true),
-      crystal: new OctahedronGeometry(0.42, 0),
-      cell: new CylinderGeometry(0.34, 0.34, 0.22, 6),
-    };
-    this.crystalMat = new MeshStandardMaterial({
-      color: '#0b2a33', emissive: '#5cf2ff', emissiveIntensity: 3.2, roughness: 0.2, metalness: 0.3, flatShading: true,
-    });
-    this.cellMat = new MeshStandardMaterial({
-      color: '#1d1233', emissive: '#b58cff', emissiveIntensity: 3.4, roughness: 0.25, metalness: 0.5, flatShading: true,
-    });
-    this.haloMat = new SpriteMaterial({
-      map: glowTexture([[0, 'rgba(200,255,255,0.9)'], [0.3, 'rgba(92,242,255,0.35)'], [1, 'rgba(92,242,255,0)']]),
-      blending: AdditiveBlending, depthWrite: false,
-    });
-    this.cellHaloMat = new SpriteMaterial({
-      map: glowTexture([[0, 'rgba(240,225,255,0.9)'], [0.3, 'rgba(181,140,255,0.4)'], [1, 'rgba(181,140,255,0)']]),
-      blending: AdditiveBlending, depthWrite: false,
-    });
+    this.safe = [];            // guaranteed-clear points, for the nav computer
+    this.travel = 0;
   }
 
-  reset(firstWaveAt) {
-    for (const it of this.items) this.dispose(it);
+  reset(travel) {
     this.items.length = 0;
-    this.nextWave = firstWaveAt;
+    this.safe.length = 0;
+    this.travel = travel;
   }
 
-  dispose(it) {
-    this.scene.remove(it.obj);
-    if (it.ownGeo) for (const g of it.ownGeo) g.dispose();
+  add(item) {
+    item.done = false;
+    item.seed ??= (item.at * 0.137) % 1;
+    this.items.push(item);
+    return item;
   }
 
-  // --- spawning -----------------------------------------------------------
+  // --- hazards ----------------------------------------------------------------
 
-  spawnWave(zone, difficulty, storm) {
-    const z = WORLD.spawnZ;
-    if (storm) {
-      // Coronal mass ejection: a barrage of plasmoids with one guaranteed lane.
-      const lane = rand(0, Math.PI * 2);
-      const count = 2 + (Math.random() < 0.5 ? 1 : 0);
-      for (let i = 0; i < count; i++) this.addPlasmoid(z - i * 6, lane + Math.PI * (0.45 + 1.1 * Math.random()));
-      if (Math.random() < 0.25) this.addCell(z + 12, Math.cos(lane) * 3, Math.sin(lane) * 3);
-      return;
-    }
-    const mix = Object.entries(MIX[zone]).map(([k, w]) => [k, w * (k === 'gauntlet' || k === 'cross' ? 0.6 + difficulty : 1)]);
-    switch (weighted(mix)) {
-      case 'arc': this.addArc(z); break;
-      case 'doubleArc': {
-        const r = rand(3.6, 4.6);
-        const phi = rand(0, Math.PI * 2);
-        this.addArc(z, r, phi, rand(Math.PI * 1.2, Math.PI * 1.5));
-        this.addArc(z - 9, r - 1.8, phi + Math.PI + rand(-0.5, 0.5), rand(Math.PI * 1.2, Math.PI * 1.5));
-        break;
-      }
-      case 'filament': this.addFilament(z, rand(0, Math.PI * 2), rand(0, 3.6)); break;
-      case 'plasmoid': this.addPlasmoid(z); break;
-      case 'cross': {
-        const a = rand(0, Math.PI * 2);
-        this.addFilament(z, a, rand(0.5, 2.2));
-        this.addFilament(z, a + Math.PI / 2 + rand(-0.4, 0.4), rand(0.5, 2.2));
-        break;
-      }
-      case 'gauntlet':
-        this.addPlasmoid(z);
-        this.addArc(z - 14);
-        break;
-      case 'spicules': this.addSpicules(z, difficulty); break;
-    }
-    const roll = Math.random();
-    const a = rand(0, Math.PI * 2), r = rand(0.5, WORLD.moveRadius - 0.3);
-    if (roll < 0.3 - 0.08 * difficulty) this.addCrystal(z + rand(10, 16), Math.cos(a) * r, Math.sin(a) * r);
-    else if (roll > 0.9) this.addCell(z + rand(10, 16), Math.cos(a) * r, Math.sin(a) * r);
-  }
-
-  addArc(z, radius = rand(2.2, 4.8), phi = rand(0, Math.PI * 2), arc = rand(Math.PI * 1.15, Math.PI * 1.62)) {
-    const geo = new TorusGeometry(radius, TUBE, 12, 96, arc);
-    const glowGeo = new TorusGeometry(radius, TUBE * 2.8, 8, 48, arc);
-    const obj = new Group();
-    obj.add(new Mesh(geo, this.mats.arc), new Mesh(glowGeo, this.glow.arc));
-    for (const a of [0, arc]) {
-      const cap = new Mesh(this.geo.cap, this.mats.arc);
-      cap.position.set(Math.cos(a) * radius, Math.sin(a) * radius, 0);
-      obj.add(cap);
-    }
-    obj.rotation.z = phi;
-    this.push({
-      kind: 'arc', obj, ownGeo: [geo, glowGeo], z, half: TUBE * 1.5,
-      radar: { radius, phi, arc },
-      // Distance from (x, y) to the loop's surface.
-      dist: (x, y) => {
+  // An open loop of plasma: slip through the gap, or through the middle.
+  static arc(at, radius, phi, sweep) {
+    return {
+      kind: 'arc', at, lethal: true, name: 'arco',
+      dist(x, y) {
         const ang = wrapAngle(Math.atan2(y, x) - phi);
-        if (ang <= arc) return Math.abs(Math.hypot(x, y) - radius) - TUBE;
+        if (ang <= sweep) return Math.abs(Math.hypot(x, y) - radius) - TUBE;
         const e0 = Math.hypot(x - Math.cos(phi) * radius, y - Math.sin(phi) * radius);
-        const e1 = Math.hypot(x - Math.cos(phi + arc) * radius, y - Math.sin(phi + arc) * radius);
-        return Math.min(e0, e1) - TUBE * 1.5;
+        const e1 = Math.hypot(x - Math.cos(phi + sweep) * radius, y - Math.sin(phi + sweep) * radius);
+        return Math.min(e0, e1) - 0.45;
       },
-    });
-    // Reward threading the gap with a coolant cell.
-    if (Math.random() < 0.3) {
-      const gapMid = phi + arc + (Math.PI * 2 - arc) / 2;
-      this.addCrystal(z, Math.cos(gapMid) * radius, Math.sin(gapMid) * radius);
-    }
+      draw(b, z, k) {
+        b.bundle(0, radius, phi, sweep, 0, z, k, { seed: this.seed, len: radius * sweep, e0: 0.05, e1: 0.05 });
+        for (const a of [phi, phi + sweep]) {
+          const x = Math.cos(a) * radius, y = Math.sin(a) * radius;
+          b.blobs.push(x, y, z, 0.36, this.seed + a, 0.62, 1.3 * k, 0.2);
+          b.sprites.push(0, x, y, z, 1.3, 0.9 * k, 0.28 * k, 0.05 * k, 0.4);
+        }
+      },
+      radar(c, X, Y, s) {
+        c.beginPath(); c.arc(X(0), Y(0), radius * s, -phi, -(phi + sweep), true); c.stroke();
+      },
+    };
   }
 
-  addFilament(z, psi, offset) {
-    const R = WORLD.tunnelRadius;
-    const half = Math.sqrt(R * R - offset * offset);
+  // A straight plasma thread spanning the corridor.
+  static filament(at, psi, offset) {
+    const half = Math.sqrt(Math.max(WALL * WALL - offset * offset, 0.1));
     const nx = Math.cos(psi), ny = Math.sin(psi);
     const cx = nx * offset, cy = ny * offset;
-    const dx = -ny, dy = nx;
-    const obj = new Group();
-    for (const [g, m] of [[this.geo.filament, this.mats.filament], [this.geo.filamentGlow, this.glow.arc]]) {
-      const mesh = new Mesh(g, m);
-      mesh.scale.y = half * 2;
-      mesh.rotation.z = psi; // cylinder's axis (+y) rotated onto (−sinψ, cosψ)
-      mesh.position.set(cx, cy, 0);
-      obj.add(mesh);
-    }
-    const ax = cx - dx * half, ay = cy - dy * half, bx = cx + dx * half, by = cy + dy * half;
-    this.push({
-      kind: 'filament', obj, z, half: TUBE,
-      radar: { ax, ay, bx, by },
+    const ax = cx + ny * half, ay = cy - nx * half, bx = cx - ny * half, by = cy + nx * half;
+    return {
+      kind: 'filament', at, lethal: true, name: 'filamento',
       dist: (x, y) => distToSegment(x, y, ax, ay, bx, by) - TUBE,
-    });
+      draw(b, z, k) { b.bundle(1, ax, ay, bx, by, z, k, { seed: this.seed, len: half * 2, e0: 0.14, e1: 0.14 }); },
+      radar(c, X, Y) { c.beginPath(); c.moveTo(X(ax), Y(ay)); c.lineTo(X(bx), Y(by)); c.stroke(); },
+    };
   }
 
-  addPlasmoid(z, angle = rand(0, Math.PI * 2)) {
-    const r = rand(1.0, 1.8);
-    const d = rand(0, 3.6);
-    const mesh = new Mesh(this.geo.plasmoid, this.mats.plasmoid);
-    const glow = new Mesh(this.geo.plasmoidGlow, this.glow.plasmoid);
-    mesh.scale.setScalar(r);
-    glow.scale.setScalar(r);
-    const obj = new Group();
-    obj.add(mesh, glow);
-    mesh.position.set(Math.cos(angle) * d, Math.sin(angle) * d, 0);
-    this.push({
-      kind: 'plasmoid', obj, z, half: r, spin: rand(-1, 1), r,
-      dist: (x, y) => Math.hypot(x - mesh.position.x, y - mesh.position.y) - r * 1.05,
-      drift: [rand(-0.6, 0.6), rand(-0.6, 0.6)],
-      mesh, glowMesh: glow,
-    });
+  // A drifting ball of plasma.
+  static plasmoid(at, x, y, r, seed = 0) {
+    return {
+      kind: 'plasmoid', at, lethal: true, seed, name: 'plasmoide',
+      dist: (px, py) => Math.hypot(px - x, py - y) - r * 1.02,
+      draw(b, z, k) {
+        b.blobs.push(x, y, z, r * (0.4 + 0.6 * k), seed, 0.5, 1.35 * k, 0.2);
+        b.sprites.push(0, x, y, z, r * 2.5, 0.95 * k, 0.26 * k, 0.04 * k, 0.6 * k);
+      },
+      radar(c, X, Y, s) {
+        c.beginPath(); c.arc(X(x), Y(y), r * s, 0, TAU);
+        c.globalAlpha *= 0.45; c.fill(); c.globalAlpha /= 0.45; c.stroke();
+      },
+    };
   }
 
-  // Spicules: jets rising from the wall toward the axis, spread around the
-  // circumference with at least one wide gap.
-  addSpicules(z, difficulty) {
-    const R = WORLD.tunnelRadius;
-    const n = 3 + Math.round(rand(0, 2 + difficulty * 2));
-    const start = rand(0, Math.PI * 2);
-    const span = Math.PI * 2 * rand(0.62, 0.78); // leaves a gap of 80–135°
-    const obj = new Group();
-    const segs = [];
-    for (let i = 0; i < n; i++) {
-      const a = start + (span * i) / (n - 1);
-      const len = rand(2.6, 4.6);
-      const bx = Math.cos(a) * R, by = Math.sin(a) * R;
-      const tx = Math.cos(a) * (R - len), ty = Math.sin(a) * (R - len);
-      for (const [g, m] of [[this.geo.spicule, this.mats.spicule], [this.geo.spiculeGlow, this.glow.spicule]]) {
-        const cone = new Mesh(g, m);
-        cone.scale.y = len;
-        // Cone points along +y; aim its tip at the axis.
-        cone.rotation.z = a + Math.PI / 2;
-        cone.position.set(Math.cos(a) * (R - len / 2), Math.sin(a) * (R - len / 2), 0);
-        obj.add(cone);
-      }
-      segs.push([bx, by, tx, ty]);
-    }
-    this.push({
-      kind: 'spicules', obj, z, half: 0.45,
-      radar: { segs },
-      dist: (x, y) => {
+  // Jets rising from the wall toward the axis. segs: [angle, length][]
+  static spicules(at, segs) {
+    const ROOT = 19;           // drawn from far outside, where the surface is
+    const lines = segs.map(([a, len]) => {
+      const c = Math.cos(a), s = Math.sin(a);
+      return [c * WALL, s * WALL, c * (WALL - len), s * (WALL - len), len, c * ROOT, s * ROOT, ROOT - WALL + len];
+    });
+    return {
+      kind: 'spicules', at, lethal: true, name: 'espícula',
+      dist(x, y) {
         let best = Infinity;
-        for (const [ax, ay, bx, by] of segs) {
-          const d = distToSegment(x, y, ax, ay, bx, by);
-          // Cones taper: thicker at the wall, thin at the tip.
-          const along = Math.min(1, Math.hypot(x - bx, y - by) / Math.hypot(ax - bx, ay - by));
-          best = Math.min(best, d - (0.08 + 0.34 * along));
+        for (const [ax, ay, bx, by, len] of lines) {
+          const along = Math.min(1, Math.hypot(x - bx, y - by) / len);
+          best = Math.min(best, distToSegment(x, y, ax, ay, bx, by) - (0.06 + 0.42 * along));
         }
         return best;
       },
-    });
+      draw(b, z, k) {
+        lines.forEach(([, , bx, by, , rx, ry, total], i) => {
+          const g = gainAt(k);
+          const r0 = 0.06 + 0.075 * total;     // same taper as the collision cone
+          b.strands.push(1, rx, ry, bx, by, z, { seed: this.seed + i * 0.3, r: 1, root: 1, hue: 0.42, gain: 1.35 * g, r0: r0 * 1.1, r1: 0.03 });
+          for (let j = 0; j < 3; j++) {
+            b.strands.push(1, rx, ry, bx, by, z, {
+              seed: this.seed + i + j * 0.21, helix: 0.2, phase: j * 2.1, turns: 2.5, spin: 1.6, root: 1, r: 0.075, hue: 0.72, gain: 1.4 * g, r0: 1.8, r1: 0.25,
+            });
+          }
+          b.glow.push(1, rx, ry, bx, by, z, { width: 1.5, hue: 0.36, gain: 0.8 * g, dark: 0.7 * k, e0: 0.5, e1: 0.22 });
+        });
+      },
+      radar(c, X, Y) {
+        c.beginPath();
+        for (const [ax, ay, bx, by] of lines) { c.moveTo(X(ax), Y(ay)); c.lineTo(X(bx), Y(by)); }
+        c.stroke();
+      },
+    };
   }
 
-  addCrystal(z, x, y) {
-    const obj = new Group();
-    const mesh = new Mesh(this.geo.crystal, this.crystalMat);
-    const halo = new Sprite(this.haloMat);
-    halo.scale.setScalar(2.2);
-    obj.add(mesh, halo);
-    mesh.position.set(x, y, 0);
-    halo.position.set(x, y, 0);
-    this.push({ kind: 'crystal', obj, z, half: 0.5, x, y, mesh });
+  // Arms of plasma turning about the axis.
+  static rotor(at, arms, angle, spin, t0) {
+    const L = WALL;
+    const ang = (time, i) => angle + spin * (time - t0) + (i / arms) * TAU;
+    return {
+      kind: 'rotor', at, lethal: true, name: 'rotor',
+      dist(x, y, time) {
+        let best = Math.hypot(x, y) - 0.62;
+        for (let i = 0; i < arms; i++) {
+          const a = ang(time, i);
+          best = Math.min(best, distToSegment(x, y, 0, 0, Math.cos(a) * L, Math.sin(a) * L) - TUBE);
+        }
+        return best;
+      },
+      draw(b, z, k, time) {
+        for (let i = 0; i < arms; i++) {
+          const a = ang(time, i);
+          b.bundle(1, 0, 0, Math.cos(a) * L, Math.sin(a) * L, z, k, { seed: this.seed + i * 0.4, len: L, e0: 0.02, e1: 0.18 });
+        }
+        b.blobs.push(0, 0, z, 0.6, this.seed, 0.6, 1.5 * k, 0.16);
+        b.sprites.push(0, 0, 0, z, 1.9, k, 0.35 * k, 0.07 * k, 0.5 * k);
+      },
+      radar(c, X, Y, s, time) {
+        c.beginPath();
+        for (let i = 0; i < arms; i++) {
+          const a = ang(time, i);
+          c.moveTo(X(0), Y(0)); c.lineTo(X(Math.cos(a) * L), Y(Math.sin(a) * L));
+        }
+        c.stroke();
+      },
+    };
   }
 
-  addCell(z, x, y) {
-    const obj = new Group();
-    const mesh = new Mesh(this.geo.cell, this.cellMat);
-    const halo = new Sprite(this.cellHaloMat);
-    halo.scale.setScalar(2.4);
-    obj.add(mesh, halo);
-    mesh.position.set(x, y, 0);
-    halo.position.set(x, y, 0);
-    this.push({ kind: 'cell', obj, z, half: 0.5, x, y, mesh });
+  // A sheet of fire with a single opening: be inside it.
+  static curtain(at, x, y, radius) {
+    return {
+      kind: 'curtain', at, lethal: true, name: 'cortina', gap: true,
+      dist: (px, py) => radius - Math.hypot(px - x, py - y),
+      draw(b, z, k) {
+        b.curtains.push(z, x, y, radius, this.seed, smoothstep(3.6, -0.5, z));
+        b.strands.push(0, radius, 0, TAU, 0, z, { cx: x, cy: y, r: 0.07, hue: 0.86, gain: 1.7 * k, helix: 0.05, turns: 9, seed: this.seed });
+      },
+      radar(c, X, Y, s) {
+        c.globalAlpha *= 0.4;
+        c.beginPath(); c.arc(X(0), Y(0), WORLD.tubeRadius * s, 0, TAU); c.arc(X(x), Y(y), radius * s, 0, TAU, true); c.fill();
+        c.globalAlpha /= 0.4;
+        c.beginPath(); c.arc(X(x), Y(y), radius * s, 0, TAU); c.stroke();
+      },
+    };
   }
 
-  push(item) {
-    item.checked = false;
-    this.scene.add(item.obj);
-    this.items.push(item);
+  // --- pickups ----------------------------------------------------------------
+
+  static pickup(kind, at, x, y) {
+    const look = {
+      crystal: (b, z, k) => {
+        b.crystals.push(x, y, z, k);
+        b.sprites.push(0, x, y, z, 1.35 * k, 0.05, 0.4, 0.55, 0.35);
+        b.sprites.push(2, x, y, z, 0.95 * k, 0.06, 0.45, 0.6);
+      },
+      cell: (b, z, k) => {
+        b.cells.push(x, y, z, k);
+        b.sprites.push(0, x, y, z, 1.35 * k, 0.28, 0.14, 0.6, 0.35);
+        b.sprites.push(2, x, y, z, 0.95 * k, 0.32, 0.18, 0.65);
+      },
+      orb: (b, z, k) => b.sprites.push(1, x, y, z, 0.62 * k, 0.12, 0.85, 0.5, 0.25),
+    }[kind];
+    const color = { crystal: [92, 242, 255], cell: [181, 140, 255], orb: [94, 255, 180] }[kind];
+    return {
+      kind, at, x, y, pickup: true, reach: kind === 'orb' ? 0.95 : 1.15, color,
+      draw(b, z, k) { look(b, z, this.taken ? 0 : k); },
+      radar(c, X, Y, s, time, near) {
+        const r = (kind === 'orb' ? 0.13 : 0.3 + near * 0.12) * s;
+        c.beginPath();
+        c.moveTo(X(x), Y(y) - r); c.lineTo(X(x) + r, Y(y)); c.lineTo(X(x), Y(y) + r); c.lineTo(X(x) - r, Y(y));
+        c.closePath(); c.fill();
+      },
+    };
   }
 
-  // --- simulation -----------------------------------------------------------
+  // A magnetic switchback: fly through for a free push.
+  static ring(at, x, y, index = 0, of = 1) {
+    const R = 1.35;
+    return {
+      kind: 'ring', at, x, y, pickup: true, reach: R + 0.1, index, of, color: [94, 255, 180],
+      draw(b, z, k, time) {
+        const pop = this.taken ? 1 + (1 - k) * 1.4 : 1;
+        const p = 0.8 + 0.2 * Math.sin(time * 5 - index);
+        for (let j = 0; j < 3; j++) {
+          b.strands.push(0, R * pop, 0, TAU, 0, z, { cx: x, cy: y, tint: 1, r: 0.045, helix: 0.1, phase: j * 2.09, turns: 6, spin: 2.4, gain: 1.35 * p * k, seed: j * 0.3, hue: 0.5 });
+        }
+        b.glow.push(0, R * pop, 0, TAU, 0, z, { cx: x, cy: y, tint: 1, width: 0.7, gain: 0.7 * p * k, dark: 0.35 * k, e0: 0, e1: 0 });
+      },
+      radar(c, X, Y, s) { c.beginPath(); c.arc(X(x), Y(y), R * s, 0, TAU); c.stroke(); },
+    };
+  }
 
-  update(dt, time, speed, travel, zone, difficulty, storm, probe, live) {
-    for (const m of Object.values(this.mats)) m.uniforms.uTime.value = time;
+  // The glowing boundary between two regions. Harmless, just magnificent.
+  static gate(at, zone) {
+    return {
+      kind: 'gate', at, zone,
+      draw(b, z, k, time) {
+        const far = smoothstep(-WORLD.radarRange * 1.5, -60, z);
+        for (let j = 0; j < 4; j++) {
+          const R = 6.9 + j * 1.5 + Math.sin(time * 1.7 + j) * 0.15;
+          b.strands.push(0, R, j, TAU, 0, z - j * 1.5, { tint: 3, r: 0.08 - j * 0.01, helix: 0.18, turns: 14 + j * 5, spin: 3 - j, gain: (1.5 - j * 0.25) * k, seed: j * 0.21 });
+          b.glow.push(0, R, j, TAU, 0, z - j * 1.5, { tint: 3, width: 1.7 + j * 0.5, gain: 0.6 * k * far, dark: 0, e0: 0, e1: 0 });
+        }
+      },
+      radar() {},
+    };
+  }
 
-    if (travel >= this.nextWave) {
-      this.spawnWave(zone, difficulty, storm);
-      this.nextWave = travel + (storm ? 11 : SPACING[zone] - 8 * difficulty);
-    }
+  // --- simulation ---------------------------------------------------------------
 
-    const dz = speed * dt;
+  // ship: { x, y, px, py } — current and previous position this frame.
+  update(travel, time, ship, live, reachBonus = 0) {
+    const prev = this.travel, step = Math.max(travel - prev, 1e-6);
+    this.travel = travel;
     for (let i = this.items.length - 1; i >= 0; i--) {
       const it = this.items[i];
-      const prevZ = it.z;
-      it.z += dz;
-
-      if (it.kind === 'plasmoid') {
-        it.mesh.position.x += it.drift[0] * dt;
-        it.mesh.position.y += it.drift[1] * dt;
-        it.glowMesh.position.copy(it.mesh.position);
-        it.mesh.rotation.x += it.spin * dt;
-        it.mesh.rotation.y += it.spin * 0.7 * dt;
-      } else if (it.kind === 'crystal') {
-        it.mesh.rotation.y += dt * 2.4;
-        it.mesh.rotation.x += dt * 1.1;
-      } else if (it.kind === 'cell') {
-        it.mesh.rotation.x = Math.PI / 2;
-        it.mesh.rotation.z += dt * 3;
+      // Each object is resolved once, at the instant it crosses the ship.
+      if (!it.done && it.at <= travel) {
+        it.done = true;
+        if (live) {
+          const f = clamp01((it.at - prev) / step);
+          this.resolve(it, lerp(ship.px, ship.x, f), lerp(ship.py, ship.y, f), time, reachBonus);
+        }
       }
-
-      const [ox, oy] = bendOffset(it.z);
-      it.obj.position.set(ox, oy, it.z);
-
-      // Resolve each object once, as it crosses the probe's plane.
-      const plane = -it.half - 0.2;
-      if (live && !it.checked && prevZ < plane && it.z >= plane) {
-        it.checked = true;
-        this.resolve(it, probe);
-      }
-
-      if (it.z > WORLD.despawnZ) {
-        this.dispose(it);
-        this.items.splice(i, 1);
-      }
+      if (travel - it.at > WORLD.despawnZ) this.items.splice(i, 1);
     }
+    while (this.safe.length && this.safe[0].at < travel) this.safe.shift();
   }
 
-  resolve(it, probe) {
-    if (it.kind === 'crystal' || it.kind === 'cell') {
-      if (Math.hypot(probe.x - it.x, probe.y - it.y) < 1.1) {
-        it.obj.visible = false;
-        if (it.kind === 'crystal') this.events.onCollect(it);
-        else this.events.onEnergy(it);
-      }
+  resolve(it, x, y, time, reachBonus) {
+    if (it.kind === 'gate') { this.events.onGate(it); return; }
+    if (it.pickup) {
+      const reach = it.reach + (it.kind === 'ring' ? 0 : reachBonus);
+      if (Math.hypot(x - it.x, y - it.y) < reach) { it.taken = true; this.events.onPickup(it); }
+      else if (it.kind === 'ring') this.events.onMissRing(it);
       return;
     }
-    const d = it.dist(probe.x, probe.y);
-    if (d < WORLD.probeRadius) this.events.onHit(it);
-    else if (d < WORLD.probeRadius + WORLD.nearMissMargin) this.events.onGraze(it);
+    if (!it.lethal || it.cleared) return;
+    const d = it.dist(x, y, time);
+    if (d < WORLD.shipRadius) this.events.onHit(it, d);
+    else if (d < WORLD.shipRadius + WORLD.grazeMargin) this.events.onGraze(it, d);
+    else this.events.onPass(it, d);
   }
 
-  // Closest hazard ahead within `range`, for the proximity warning.
-  nearestThreat(probe, range) {
+  // Dissolves every hazard within `range` ahead. Returns how many.
+  clearAhead(range) {
+    let n = 0;
+    for (const it of this.items) {
+      if (it.lethal && !it.done && !it.cleared && it.at - this.travel < range) { it.cleared = true; it.clearedAt = this.travel; n++; }
+    }
+    return n;
+  }
+
+  // The next hazard that would strike a ship holding this line.
+  threat(x, y, time, speed, horizon = 1.4) {
     let best = null;
     for (const it of this.items) {
-      if (it.checked || !it.dist || it.z > 0 || it.z < -range) continue;
-      if (it.dist(probe.x, probe.y) < WORLD.probeRadius + 0.2 && (!best || it.z > best.z)) best = it;
+      if (it.done || !it.lethal || it.cleared) continue;
+      const eta = (it.at - this.travel) / speed;
+      if (eta > horizon || (best && it.at > best.at)) continue;
+      if (it.dist(x, y, time + eta) < WORLD.shipRadius + 0.08) best = it;
     }
     return best;
+  }
+
+  draw(b, time) {
+    // Painter's order: far to near, for the translucent layers.
+    this.items.sort((p, q) => q.at - p.at);
+    for (const it of this.items) {
+      const z = this.travel - it.at;
+      if (z < WORLD.spawnZ - 60) continue;
+      let k = fadeAt(z) * smoothstep(WORLD.spawnZ - 60, WORLD.spawnZ + 30, z);
+      if (it.cleared) k *= clamp01(1 - (this.travel - it.clearedAt) / 16);
+      if (k <= 0.01) continue;
+      it.draw(b, z, k, time);
+    }
   }
 }
