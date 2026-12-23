@@ -16,6 +16,13 @@ export function el(spec, props = {}, ...kids) {
   return n;
 }
 
+// Offers the phone's own share sheet. False means it can't be used here and the
+// caller needs another way; closing the sheet without sharing counts as done.
+export async function shareSheet(data) {
+  if (!matchMedia('(hover: none) and (pointer: coarse)').matches || !navigator.canShare?.(data)) return false;
+  try { await navigator.share(data); return true; } catch (e) { return e.name === 'AbortError'; }
+}
+
 export const fmt = (v, d = 0) => v.toLocaleString('pt-BR', { minimumFractionDigits: d, maximumFractionDigits: d });
 export const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 

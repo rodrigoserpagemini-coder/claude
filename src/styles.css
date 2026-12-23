@@ -149,6 +149,9 @@ kbd { display: inline-block; min-width: 1.7em; padding: .05em .45em; border: 1px
 .photo .bar > div { display: flex; align-items: stretch; gap: 8px; pointer-events: auto; }
 .photo .primary { margin: 0; min-width: 0; padding: 11px 24px 12px 18px; }
 .photo .primary span { font-size: 22px; }
+.picture[open] { display: grid; justify-items: center; gap: 14px; max-width: 96vw; max-height: 96dvh; margin: auto; padding: 8px; border: 0; background: none; color: inherit; }
+.picture::backdrop { background: rgb(7 6 10 / .97); }
+.picture img { max-width: 100%; max-height: 74dvh; user-select: auto; -webkit-user-select: auto; -webkit-touch-callout: default; }
 .ghost { min-height: 46px; padding: 0 16px; background: rgb(var(--night) / .7); font-size: 15px; font-weight: 500; }
 .ghost:hover, .ghost:focus-visible { background: var(--ink); color: rgb(var(--night)); }
 .caption { position: absolute; left: 4vmin; bottom: 3.4vmin; text-shadow: 0 0 1.5vmin rgb(0 0 0 / .7); }
@@ -166,6 +169,7 @@ h2 { font: 800 clamp(34px, 3.6vw, 50px)/.95 var(--display); }
 h2.big { font-size: clamp(46px, min(5.4vw, 9.4vh), 82px); line-height: .88; font-weight: 900; }
 .lead { margin-top: 20px; max-width: 30em; font-size: clamp(16px, 1.25vw, 18px); text-wrap: pretty; }
 .fact { margin-top: 14px; max-width: 34em; font-size: 14px; color: var(--dim); text-wrap: pretty; }
+.help { margin-top: 12px; max-width: 34em; font-size: 15px; color: #7dffb8; text-wrap: pretty; }
 .sub { margin: 30px 0 12px; font: 700 22px/1 var(--display); }
 
 .primary { margin-top: 26px; min-width: 270px; padding: 13px 22px 14px; background: var(--ui); color: rgb(var(--night)); display: flex; align-items: baseline; justify-content: space-between; gap: 22px; clip-path: polygon(0 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%); transition: background-color .15s, padding .2s; }
@@ -342,12 +346,19 @@ input[type="range"] { width: 190px; height: 30px; accent-color: var(--ui); backg
   .hud-top { top: calc(var(--t) + 92px); width: calc(100% - 44px); }
   .hud-data { right: calc(var(--r) + 92px); }
   .touching .radar { top: calc(var(--t) + 150px); width: 84px; }
+  /* Notices keep clear of the radar, which hangs at the right on phones. */
+  .touching:not([data-view="cockpit"]) :is(.event, .hint) { justify-self: start; max-width: calc(100% - 96px); box-sizing: border-box; padding-inline: 14px; text-align: left; }
   .gauges { width: calc(100% - 44px); }
   .gauge { width: 50%; }
   .hud-left { bottom: calc(var(--b) + 48px); }
   .touch { bottom: calc(var(--b) + 56px); }
   [data-view="cockpit"] .touch { bottom: var(--b); grid-template-columns: repeat(3, auto); }
   [data-view="cockpit"] .touch button { grid-row: 1 !important; grid-column: auto !important; }
+}
+
+@media (max-width: 350px) {
+  .gauge, .gauge b, .event span, .hint { font-size: 12px; }
+  .event strong { font-size: 19px; }
 }
 
 @media (max-height: 460px) {

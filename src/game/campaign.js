@@ -61,6 +61,14 @@ export function loadoutFor(levels = {}) {
   return l;
 }
 
+// Losing the same mission several times in a row brings help from the ground, a
+// little more each time, so nobody stays stuck. The first win ends it.
+export const HELP = { most: 5, hit: 0.14, heat: 0.1 };
+export function reinforce(load, losses = 0) {
+  const n = Math.min(losses, HELP.most);
+  return { ...load, hitDamage: load.hitDamage * (1 - HELP.hit * n), heatRate: load.heatRate * (1 - HELP.heat * n) };
+}
+
 // --- missions ----------------------------------------------------------------------
 
 // goal.value(dive) counts toward goal.need; distance missions end at `to`.
@@ -72,21 +80,21 @@ export const MISSIONS = [
     id: 'contact', name: 'Primeiro contato', from: 20, to: 14, goal: distance(14),
     brief: 'Aprenda a pilotar a Ícaro-1 e desça até a coroa externa.',
     fact: 'A 20 raios solares o Sol já brilha 115 vezes mais forte que na Terra.',
-    rules: { tempo: 1.3, first: 30, only: { uplink: 1 }, heat: 0.85 }, guide: true, tutorial: true,
-    stars: [['Conclua a missão', () => true], ['Passe raspando em 5 obstáculos', (d) => d.stats.grazes >= 5], ['Termine com o escudo abaixo de 40 %', (d) => d.heat < 40]],
+    rules: { tempo: 1.4, first: 30, only: { uplink: 1 }, heat: 0.45, damage: 0.5 }, guide: true, tutorial: true,
+    stars: [['Conclua a missão', () => true], ['Passe raspando em 5 obstáculos', (d) => d.stats.grazes >= 5], ['Termine com o escudo abaixo de 30 %', (d) => d.heat < 30]],
   },
   {
     id: 'parker', name: 'Recorde da Parker', from: 20, to: SUN.parkerRadii, goal: distance(SUN.parkerRadii),
     brief: 'Chegue mais perto do Sol do que qualquer nave já chegou.',
     fact: 'Em 24 de dezembro de 2024 a sonda Parker, da NASA, passou a 9,86 raios do centro do Sol, a 192 km/s.',
-    rules: { tempo: 1.1 },
+    rules: { tempo: 1.15, heat: 0.92, damage: 0.85 },
     stars: [['Conclua a missão', () => true], ['Faça uma transmissão para a Terra', (d) => d.stats.uplinks >= 1], ['Bata no máximo 2 vezes', (d) => d.stats.hits <= 2]],
   },
   {
     id: 'ejection', name: 'Ejeção', from: 13.5, goal: count('storms', 3, (d) => d.stats.storms, 'ejeções'),
     brief: 'Sobreviva a três ejeções de massa coronal.',
     fact: 'Uma ejeção de massa coronal lança bilhões de toneladas de plasma. Quando atinge a Terra, provoca auroras e pode derrubar redes elétricas.',
-    rules: { first: 7, every: [9, 12], only: { storm: 1 }, tempo: 1.2, coolant: 1.7, heat: 0.75 },
+    rules: { first: 7, every: [9, 12], only: { storm: 1 }, tempo: 1.25, coolant: 1.7, heat: 0.66, damage: 0.8 },
     stars: [['Conclua a missão', () => true], ['Atravesse uma ejeção sem bater', (d) => d.stats.cleanStorms >= 1], ['Atravesse as três sem bater', (d) => d.stats.cleanStorms >= 3]],
   },
   {
@@ -182,8 +190,8 @@ export const ACHIEVEMENTS = [
   { id: 'parker', name: 'Além da Parker', text: 'Passe de 9,86 raios do centro do Sol', test: (d) => d.radii < SUN.parkerRadii },
   { id: 'inner', name: 'Milhão de graus', text: 'Alcance a região ativa', test: (d) => d.zone >= 3 },
   { id: 'chromo', name: 'Céu vermelho', text: 'Alcance a cromosfera', test: (d) => d.zone >= 4 },
-  { id: 'touch', name: 'Tocar o Sol', text: 'Chegue à superfície', test: (d) => d.won && d.finish >= SUN.diveLength * 0.999 },
-  { id: 'fullTouch', name: 'De ponta a ponta', text: 'Vá de 20 raios à superfície num só mergulho', test: (d) => d.won && d.from >= 20 && d.finish >= SUN.diveLength * 0.999 },
+  { id: 'touch', name: 'Tocar o Sol', text: 'Chegue à superfície', test: (d) => d.touched },
+  { id: 'fullTouch', name: 'De ponta a ponta', text: 'Vá de 20 raios à superfície num só mergulho', test: (d) => d.touched && d.from >= 20 },
   { id: 'close', name: 'Por um triz', text: 'Dê 10 raspões de altíssimo risco num mergulho', test: (d) => d.stats.close >= 10 },
   { id: 'combo', name: 'Dança com o fogo', text: 'Faça uma sequência de 10 raspões', test: (d) => d.stats.maxCombo >= 10 },
   { id: 'clean', name: 'Sem um arranhão', text: 'Fique 60 segundos num mergulho sem bater', test: (d) => d.stats.hits === 0 && d.time >= 60 },

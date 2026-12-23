@@ -3,10 +3,11 @@
 //   npm run balance -- 100 0,3 100 flights, only the first and fourth missions
 // The rules (Dive, Field, Director, Events) don't touch the renderer, so the
 // real game code runs here as it is. Each line shows, per skill, the share of
-// flights won, the median time, hits and data banked, and how often each star
-// is earned.
+// first flights won, the tries nine players in ten need to win (counting the
+// help that comes after each loss), the median time, hits and data banked, and
+// how often each star is earned.
 import { Dive } from '../src/game/Dive.js';
-import { MISSIONS, loadoutFor } from '../src/game/campaign.js';
+import { MISSIONS, loadoutFor, reinforce } from '../src/game/campaign.js';
 import { WORLD } from '../src/config.js';
 
 // A pilot with human limits: sees only so far ahead, decides a few times a
@@ -94,15 +95,20 @@ const HANGAR = [
 MISSIONS.forEach((m, k) => {
   if (only && !only.includes(k)) return;
   const row = Object.keys(SKILL).map((skill) => {
-    const time = [], hits = [], data = [], stars = [0, 0, 0];
+    const time = [], hits = [], data = [], tries = [], stars = [0, 0, 0];
     let won = 0;
     for (let i = 0; i < flights; i++) {
-      const d = fly({ from: m.from, to: m.to, goal: m.goal, rules: m.rules, loadout: loadoutFor(HANGAR[k]), seed: 500 + i }, skill, { seed: i + 3 });
+      const attempt = (n) => fly({ from: m.from, to: m.to, goal: m.goal, rules: m.rules, loadout: reinforce(loadoutFor(HANGAR[k]), n), seed: 500 + i + n * 977 }, skill, { seed: i + 3 + n * 101 });
+      const d = attempt(0);
+      let n = 0;
+      if (!d.won) do n++; while (n < 12 && !attempt(n).won);
+      tries.push(n + 1);
       time.push(d.time); hits.push(d.stats.hits); data.push(d.banked);
       if (d.won) { won++; m.stars.forEach(([, test], j) => { if (test(d)) stars[j]++; }); }
     }
     const share = (n) => Math.round((n / flights) * 100);
-    return `${skill} ${share(won)}% ${med(time).toFixed(0)}s ${med(hits)} batidas ${med(data).toFixed(0)} Gb ★${stars.map(share).join('/')}`;
+    const nine = [...tries].sort((x, y) => x - y)[Math.floor(flights * 0.9)];
+    return `${skill} ${share(won)}% (9 em 10 até a ${nine}ª) ${med(time).toFixed(0)}s ${med(hits)} batidas ${med(data).toFixed(0)} Gb ★${stars.map(share).join('/')}`;
   });
   console.log(m.name.padEnd(18), row.join('  |  '));
 });

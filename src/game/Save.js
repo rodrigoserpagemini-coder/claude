@@ -22,6 +22,7 @@ const read = record({
   gb: count,                                        // science data to spend in the hangar
   levels: map(number(0, 0, 9)),                     // upgrade id → level
   stars: map((v) => (Array.isArray(v) ? [0, 1, 2].map((i) => !!v[i]) : null)),
+  losses: map(count),                               // mission id → lost in a row
   badges: map(number(null)),                        // achievement id → when
   livery: (v) => (typeof v === 'string' ? v : 'icaro'),
   best: having('radii', record({ radii, points: count, time: count, date: count })),   // closest full dive

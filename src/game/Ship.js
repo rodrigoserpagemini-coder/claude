@@ -4,7 +4,7 @@ import {
   ShaderMaterial, Shape, SphereGeometry, SRGBColorSpace, TorusGeometry, Vector2, Vector3,
 } from 'three';
 import { LIGHT } from '../render/blend.js';
-import { softenGlare } from '../render/lit.js';
+import { glowFromCore, softenGlare } from '../render/lit.js';
 import { ribbonEdgeGLSL, ribbonGLSL } from '../render/glsl.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Rng, TAU, clamp, damp, lerp } from '../core/math.js';
@@ -125,6 +125,9 @@ export class Ship {
       dark: new MeshStandardMaterial({ color: '#23252b', roughness: 0.38, metalness: 0.8 }),
       steel: new MeshStandardMaterial({ color: '#9aa1aa', roughness: 0.3, metalness: 0.95 }),
       gold: new MeshStandardMaterial({ color: '#d9a13a', roughness: 0.26, metalness: 1 }),
+      // Rods are too thin for a mirror finish: its highlight would break into dots.
+      strut: new MeshStandardMaterial({ color: '#b98a35', roughness: 0.8, metalness: 0.55 }),
+      wire: new MeshStandardMaterial({ color: '#8b929b', roughness: 0.8, metalness: 0.5 }),
       wing: new MeshStandardMaterial({ map: wingTex, emissiveMap: wingGlow, emissive: '#5cf2ff', emissiveIntensity: 1.2, roughness: 0.28, metalness: 0.55 }),
       shield: new MeshStandardMaterial({ map: shieldTex, roughness: 0.85, metalness: 0.1 }),
       visor: new MeshPhysicalMaterial({ color: '#c87a16', roughness: 0.06, metalness: 0.95, clearcoat: 1, clearcoatRoughness: 0.05 }),
@@ -134,8 +137,9 @@ export class Ship {
       lampL: new MeshStandardMaterial({ color: '#000', emissive: '#ff2f2f', emissiveIntensity: 5 }),
       lampR: new MeshStandardMaterial({ color: '#000', emissive: '#3dff8a', emissiveIntensity: 4 }),
     };
-    softenGlare(Object.values(this.mats));
     const m = this.mats;
+    softenGlare([m.hull, m.dark, m.steel, m.gold, m.strut, m.wire, m.wing, m.shield, m.visor]);
+    glowFromCore([m.rim, m.tip, m.lampL, m.lampR]);
     const add = (geos, mat) => {
       const list = (Array.isArray(geos) ? geos : [geos]).map((g) => {
         const n = g.index ? g.toNonIndexed() : g;
@@ -156,13 +160,14 @@ export class Ship {
     ], m.dark);
 
     // Heat shield on its truss.
-    const plate = new CylinderGeometry(0.74, 0.7, 0.07, 6, 1);
+    const plate = new CylinderGeometry(0.735, 0.7, 0.04, 6, 1);
     plate.rotateX(Math.PI / 2);
     // Planar mapping so the ribs on its back line up with the hexagon.
     const pu = plate.getAttribute('uv'), pp = plate.getAttribute('position');
     for (let i = 0; i < pu.count; i++) pu.setXY(i, pp.getX(i) / 1.5 + 0.5, pp.getY(i) / 1.5 + 0.5);
     add(move(plate, 0, 0, -1.2), m.shield);
-    const rim = new TorusGeometry(0.735, 0.034, 8, 6);
+    // Thicker than the plate, so the glowing tube never fights it for the same pixels.
+    const rim = new TorusGeometry(0.738, 0.038, 10, 6);
     rim.rotateZ(Math.PI / 2);
     this.rim = add(move(rim, 0, 0, -1.2), m.rim);
     const struts = [];
@@ -170,7 +175,7 @@ export class Ship {
       const a = (i / 6) * TAU + Math.PI / 6;
       struts.push(rod(new Vector3(Math.cos(a) * 0.1, Math.sin(a) * 0.08, -0.86), new Vector3(Math.cos(a) * 0.5, Math.sin(a) * 0.5, -1.17), 0.016));
     }
-    add(struts, m.gold);
+    add(struts, m.strut);
 
     // Radiator wings.
     const wingShape = new Shape([
@@ -201,35 +206,40 @@ export class Ship {
     add(wings, m.wing);
 
     // Engines, fins, boom, greebles.
-    const dark = [], steel = [], lamps = [[], []];
+    const dark = [], steel = [], wires = [], lamps = [[], []];
     this.nozzles = [];
     for (const s of [-1, 1]) {
       const x = s * 0.4;
       dark.push(move(hull([[-0.22, 0.03, 0.03, 0], [-0.1, 0.1, 0.1, 0], [0.25, 0.135, 0.135, 0], [0.7, 0.125, 0.125, 0], [0.94, 0.1, 0.1, 0]], 18, 4, 2), x, 0.0, 0));
-      steel.push(move(new TorusGeometry(0.108, 0.018, 8, 24), x, 0, 0.95), move(new TorusGeometry(0.137, 0.012, 6, 24), x, 0, 0.32), move(new TorusGeometry(0.132, 0.012, 6, 24), x, 0, 0.62));
+      steel.push(move(new TorusGeometry(0.108, 0.018, 8, 24), x, 0, 0.95));
+      wires.push(move(new TorusGeometry(0.137, 0.012, 6, 24), x, 0, 0.32), move(new TorusGeometry(0.132, 0.012, 6, 24), x, 0, 0.62));
       const fin = new ExtrudeGeometry(new Shape([new Vector2(-0.95, 0), new Vector2(-0.42, 0), new Vector2(-0.72, 0.34), new Vector2(-0.98, 0.36)]), { depth: 0.018, bevelEnabled: true, bevelThickness: 0.006, bevelSize: 0.006, bevelSegments: 1 });
       fin.rotateY(Math.PI / 2);
       fin.rotateZ(-s * 0.32);
       dark.push(move(fin, x + s * 0.02, 0.1, 0));
       this.nozzles.push(new Vector3(x, 0, 0.96));
-      lamps[s < 0 ? 0 : 1].push(move(new SphereGeometry(0.018, 8, 6), s * 1.19, 0.1, 0.44));
+      lamps[s < 0 ? 0 : 1].push(move(new SphereGeometry(0.024, 10, 8), s * 1.19, 0.1, 0.44));
     }
+    // Docking port: closes the hull at the back, right where the camera looks.
+    dark.push(move(new CylinderGeometry(0.112, 0.112, 0.03, 24).rotateX(Math.PI / 2), 0, 0.03, 1.012));
+    steel.push(move(new TorusGeometry(0.1, 0.016, 8, 28), 0, 0.03, 1.03));
     add(dark, m.dark);
-    steel.push(rod(new Vector3(0, 0.08, 0.95), new Vector3(0, 0.16, 1.75), 0.014));
     add(steel, m.steel);
     add([move(new SphereGeometry(0.03, 10, 8), 0, 0.165, 1.77), rod(new Vector3(0, 0.2, 0.3), new Vector3(0, 0.42, 0.42), 0.012), move(new SphereGeometry(0.016, 8, 6), 0, 0.43, 0.425)], m.gold);
     add(lamps[0], m.lampL); add(lamps[1], m.lampR);
     add(this.nozzles.map((n) => move(new CylinderGeometry(0.088, 0.088, 0.02, 20).rotateX(Math.PI / 2), n.x, n.y, 0.93)), m.nozzle);
 
     // FIELDS antennas reaching past the shield, their tips red hot.
-    const whips = [], tips = [];
+    const mounts = [], tips = [];
     for (let i = 0; i < 4; i++) {
       const a = Math.PI / 4 + (i * Math.PI) / 2, c = Math.cos(a), s = Math.sin(a);
-      const b = new Vector3(c * 1.02, s * 1.02, -1.62);
-      whips.push(rod(new Vector3(c * 0.42, s * 0.42, -1.05), b, 0.013, 5));
-      tips.push(move(new SphereGeometry(0.022, 8, 6), b.x, b.y, b.z));
+      const b = new Vector3(c * 1.04, s * 1.04, -1.62);
+      mounts.push(rod(new Vector3(c * 0.54, s * 0.54, -1.168), new Vector3(c * 0.715, s * 0.715, -1.15), 0.024, 8));
+      wires.push(rod(new Vector3(c * 0.7, s * 0.7, -1.15), b, 0.013));
+      tips.push(move(new SphereGeometry(0.028, 10, 8), b.x, b.y, b.z));
     }
-    add(whips, m.steel); add(tips, m.tip);
+    wires.push(rod(new Vector3(0, 0.08, 0.95), new Vector3(0, 0.16, 1.75), 0.014));
+    add(wires, m.wire); add(mounts, m.dark); add(tips, m.tip);
 
     this.buildPlumes(noise);
     this.buildShock(noise);

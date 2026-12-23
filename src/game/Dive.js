@@ -24,7 +24,7 @@ export class Dive {
     this.emit = emit;
     this.ship = { x: 0, y: 0, px: 0, py: 0, vx: 0, vy: 0 };
     this.field = new Field({
-      onHit: (it, d) => this.strike(it, d),
+      onHit: (it) => this.strike(it),
       onGraze: (it, d) => this.graze(it, d),
       onPass: () => {},
       onPickup: (it) => this.pickup(it),
@@ -43,7 +43,7 @@ export class Dive {
       onHold: (e, dt) => this.hold(e, dt),
       onAim: (l) => this.emit('aim', l),
       onFire: (l) => this.emit('fire', l),
-      onBurn: () => this.strike({ name: 'feixe', kind: 'beam' }, 0),
+      onBurn: () => this.strike({ name: 'feixe', kind: 'beam' }),
     });
     this.director.guide = (at) => this.events.guideAt((at - this.travel) / Math.max(this.speed, 1));
     this.start({});
@@ -51,9 +51,9 @@ export class Dive {
 
   start({ from = SUN.startRadii, to = null, seed, loadout = {}, rules = {}, goal = null, lead = 110 }) {
     this.load = { ...BASE_LOADOUT, ...loadout };
-    // rules: tempo, mix, orbs, coolant, heat, speed, first, every, only — set by
-    // missions and daily modifiers.
-    this.rules = { tempo: 1, heat: 1, speed: 1, coolant: 1, orbs: 0.55, first: 24, every: [20, 28], ...rules };
+    // rules: tempo, mix, orbs, coolant, heat, damage, speed, first, every, only —
+    // set by missions and daily modifiers.
+    this.rules = { tempo: 1, heat: 1, damage: 1, speed: 1, coolant: 1, orbs: 0.55, first: 24, every: [20, 28], ...rules };
     this.travel = distForRadii(from);
     this.origin = this.travel;
     this.from = from;
@@ -202,7 +202,7 @@ export class Dive {
 
   // --- contact ------------------------------------------------------------------
 
-  strike(it, d) {
+  strike(it) {
     if (this.over) return;
     if (this.shield > 0) {
       if (this.blockedAt !== it || it.kind !== 'beam') { this.stats.blocked++; this.emit('block', it); }
@@ -210,14 +210,15 @@ export class Dive {
       return;
     }
     if (this.invuln > 0) return;
-    this.heat += HEAT.hit * this.load.hitDamage;
+    const heat = HEAT.hit * this.load.hitDamage * this.rules.damage;
+    this.heat += heat;
     this.stats.hits++;
     this.noHitEvent = false;
     this.combo = 0;
     this.ringRun = 0;
     this.invuln = 1.5;
     this.stats.maxHeat = Math.max(this.stats.maxHeat, Math.min(this.heat, 100));
-    this.emit('hit', it, d);
+    this.emit('hit', it, { heat });
     if (this.heat >= 100) this.breach(it.name);
   }
 
@@ -238,14 +239,15 @@ export class Dive {
     const s = this.stats;
     if (it.kind === 'crystal') {
       s.crystals++;
-      this.heat = Math.max(0, this.heat - HEAT.coolant * this.load.coolant);
+      const cooled = HEAT.coolant * this.load.coolant;
+      this.heat = Math.max(0, this.heat - cooled);
       this.points += 20;
-      this.emit('crystal', it, { data: this.gain(DATA.crystal) });
+      this.emit('crystal', it, { cooled, data: this.gain(DATA.crystal) });
     } else if (it.kind === 'cell') {
       s.cells++;
       this.charge(ENERGY.cell);
       this.points += 20;
-      this.emit('cell', it);
+      this.emit('cell', it, { energy: ENERGY.cell });
     } else if (it.kind === 'orb') {
       s.orbs++;
       this.points += 5 + this.combo;
@@ -352,5 +354,8 @@ export class Dive {
 
   get kms() { return this.speed * PACE.kmPerUnit; }
   get tempC() { return lerp(HEAT.shieldMinC, HEAT.shieldMaxC, clamp01(this.heat / 100)); }
+  // Reached the surface itself, not just won: some missions end far above it.
+  get touched() { return this.won && this.travel >= SUN.diveLength * 0.999; }
+
   get progress() { return clamp((this.travel - this.origin) / Math.max(this.finish - this.origin, 1), 0, 1); }
 }

@@ -129,6 +129,9 @@ export class StrandBatch extends Batch {
           float px = uPxWorld * length(p - cameraPosition);
           r = taper * lit < 0.99 && r < 0.45 * px ? 0.0 : max(r, 0.85 * px);
           vec3 nn = cos(ang) * n + sin(ang) * k;
+          // Two pixels are too few to show a round section: its bright middle and
+          // dark sides would alternate into dashes. Far tubes are shaded flat.
+          float thin = 1.0 - smoothstep(0.9, 3.0, r / px);
           p = applyBend(p + nn * r);
           vN = nn; vV = cameraPosition - p;
           // Plasma sweeping past the lens cools to ember red instead of
@@ -136,7 +139,7 @@ export class StrandBatch extends Batch {
           float near = smoothstep(1.0, 12.0, length(vV));
           float run = closed ? t * max(floor(len * 0.07 + 0.5), 1.0) / 0.07 : t * len;
           vS = vec4(run, iB.z, iD.x + uHue * 0.5 - 0.34 * (1.0 - near) - 0.4 * cold, max(iD.y, 0.7) * (0.4 + 0.6 * near) * (1.0 - 0.9 * cold));
-          vTint = vec4(iE.z, cos(ang), sin(ang), 1.0 - smoothstep(6.0, 45.0, length(vV)));
+          vTint = vec4(iE.z, cos(ang), sin(ang), 1.0 - smoothstep(6.0, 45.0, length(vV)) - thin);   // 1 close … -1 thin
           gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
         }
       `,
@@ -145,18 +148,19 @@ export class StrandBatch extends Batch {
         uniform sampler2D tNoise; uniform float uTime; uniform vec3 uAccent;
         varying vec3 vN, vV; varying vec4 vS, vTint;
         void main() {
-          float facing = abs(dot(normalize(vN), normalize(vV)));
+          float close = max(vTint.w, 0.0);
+          float facing = mix(abs(dot(normalize(vN), normalize(vV))), 0.66, max(-vTint.w, 0.0));
           float flow = texture2D(tNoise, vec2(vS.x * 0.07 - uTime * 0.45, vS.y)).g;
           // Up close the surface resolves into fibres streaming along the tube.
           float fibre = texture2D(tNoise, vec2(vS.x * 0.14 - uTime * 0.8 + vTint.z * 0.05, vTint.y * 0.13 + vS.y * 3.0)).g - 0.45;
-          float t = vS.z + 0.24 * facing + 0.34 * (flow - 0.45) + 0.6 * fibre * vTint.w;
+          float t = vS.z + 0.24 * facing + 0.34 * (flow - 0.45) + 0.6 * fibre * close;
           vec3 c = plasmaRamp(t);
           // tint > 0 swaps the plasma ramp: 1 mint, 2 blue, 3 the region's accent.
           if (vTint.x > 0.5) {
             vec3 cool = vTint.x < 1.5 ? vec3(0.10, 0.95, 0.52) : vTint.x < 2.5 ? vec3(0.16, 0.62, 1.0) : uAccent;
             c = mix(cool * 0.7, mix(cool, vec3(1.0), 0.7), smoothstep(0.55, 1.25, facing * 0.7 + flow * 0.6));
           }
-          gl_FragColor = vec4(c * vS.w * (0.35 + 0.95 * facing * facing + 0.5 * flow + fibre * vTint.w), 1.0);
+          gl_FragColor = vec4(c * vS.w * (0.35 + 0.95 * facing * facing + 0.5 * flow + fibre * close), 1.0);
         }
       `,
     }), 0);

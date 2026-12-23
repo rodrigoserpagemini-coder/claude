@@ -11,7 +11,9 @@ solares do centro do Sol em dezembro de 2024.
 
 ## O que tem
 
-- **Oito missões**, do vento solar à superfície, com três estrelas cada.
+- **Oito missões**, do vento solar à superfície, com três estrelas cada. A
+  primeira ensina a jogar, e perder a mesma missão várias vezes seguidas traz
+  reforços da base, para ninguém ficar parado.
 - **Mergulho livre** a partir de qualquer região já alcançada, e um **desafio
   diário** com o mesmo percurso e a mesma nave para todo mundo.
 - **Hangar**: os dados enviados à Terra compram nove melhorias, e as conquistas
@@ -60,8 +62,9 @@ com a sua própria função de distância em 2D.
 
 **As regras não conhecem o desenho.** `Dive`, `Field`, `Director` e `Events`
 rodam em Node, sem tela. É assim que `npm run balance` voa cada missão centenas
-de vezes com pilotos de quatro níveis de habilidade. O `Director` monta as ondas
-de obstáculos em torno de uma linha livre, então sempre existe uma saída.
+de vezes com pilotos de quatro níveis de habilidade e diz quantos vencem de
+primeira e em quantas tentativas nove em cada dez passam. O `Director` monta as
+ondas de obstáculos em torno de uma linha livre, então sempre existe uma saída.
 
 **Nada na imagem é sorteado por pixel.** Ruídos são assados em texturas ao abrir
 o jogo, e por isso a cena não tem granulado. O canal alfa do quadro marca o que é
@@ -83,6 +86,7 @@ src/
     Pipeline.js        HDR, brilho, reflexos, ondas de choque, antisserrilhado
     batches.js         plasma: tubos, cordões, bolhas, halos e frentes, em lotes
     bake.js            texturas de ruído e do Sol, geradas ao abrir
+    lit.js             limites de brilho das superfícies iluminadas
   world/
     Sky.js             Sol, coroa e Via Láctea
     FieldLines.js      linhas de campo magnético

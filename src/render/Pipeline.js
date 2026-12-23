@@ -12,7 +12,7 @@ const BLOOM_LEVELS = 6;
 //
 //   scene (half float, dynamic resolution, MSAA when affordable)
 //     → bloom: 13-tap downsample chain, then tent upsample
-//     → one composite straight to the canvas: anti-aliasing when MSAA is off,
+//     → one composite straight to the canvas: anti-aliasing of solid outlines,
 //       lens flare, shock waves, heat haze, alarm tints, ACES tone mapping,
 //       sRGB and a 1/255 dither against banding
 //     → overlay scenes (the cockpit) drawn on top at full canvas resolution
@@ -93,7 +93,7 @@ export class Pipeline {
     this.uniforms = {
       tScene: { value: null }, tBloom: { value: null }, tGlare: { value: null }, tNoise: { value: noise },
       uTexel: { value: new Vector2() }, uAspect: { value: 1 }, uTime: { value: 0 },
-      uExposure: { value: 1 }, uBloom: { value: 0.6 }, uFXAA: { value: 0 }, uSharp: { value: 0 },
+      uExposure: { value: 1 }, uBloom: { value: 0.6 }, uFXAA: { value: 0.03 }, uSharp: { value: 0 },
       uAberration: { value: 0 }, uVignette: { value: 0.32 }, uHaze: { value: 0 },
       uSun: { value: new Vector3(0.5, 0.5, 0) }, uSunColor: { value: new Color(1, 0.8, 0.5) },
       uWaves: { value: Array.from({ length: MAX_WAVES }, () => new Vector4(0, 0, 0, 0)) },
@@ -122,7 +122,12 @@ export class Pipeline {
         // Explicit level of detail, so branches below are real branches everywhere.
         vec4 raw(vec2 p) { return textureLod(tScene, p, 0.0); }
         vec3 tex(vec2 p) { return textureLod(tScene, p, 0.0).rgb; }
-        float luma(vec3 c) { return dot(c / (1.0 + max(c.r, max(c.g, c.b))), vec3(0.299, 0.587, 0.114)); }
+        // Colours are compared and averaged with their range compressed, close to
+        // how they end up on screen. Averaged as raw light, the bright side of an
+        // edge always wins and the steps stay.
+        vec3 pack(vec3 c) { return c / (1.0 + max(c.r, max(c.g, c.b))); }
+        vec3 unpack(vec3 c) { return c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-3); }
+        float luma(vec3 c) { return dot(pack(c), vec3(0.299, 0.587, 0.114)); }
 
         // Compact FXAA, judged on tone-mapped brightness so HDR edges count. It
         // only touches the outline of solid geometry, marked in the alpha channel.
@@ -134,15 +139,15 @@ export class Pipeline {
           float lm = luma(m), a = luma(A.rgb), b = luma(B.rgb), c = luma(C.rgb), d = luma(D.rgb);
           float lo = min(lm, min(min(a, b), min(c, d))), hi = max(lm, max(max(a, b), max(c, d)));
           // Flat areas get a touch of sharpening instead, to recover upscaling.
-          if (hi - lo < max(0.03, hi * 0.11)) return max(m + (m - (A.rgb + B.rgb + C.rgb + D.rgb) * 0.25) * uSharp, 0.0);
+          if (hi - lo < max(uFXAA, hi * 0.11)) return max(m + (m - (A.rgb + B.rgb + C.rgb + D.rgb) * 0.25) * uSharp, 0.0);
           if (max(M.a, max(max(A.a, B.a), max(C.a, D.a))) < 0.4) return m;
           vec2 dir = vec2((c + d) - (a + b), (a + c) - (b + d));
           float red = max((a + b + c + d) * 0.03125, 0.0078);
           dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + red), -8.0, 8.0) * uTexel;
-          vec3 r1 = 0.5 * (tex(p + dir * (1.0 / 3.0 - 0.5)) + tex(p + dir * (2.0 / 3.0 - 0.5)));
-          vec3 r2 = r1 * 0.5 + 0.25 * (tex(p - dir * 0.5) + tex(p + dir * 0.5));
-          float l2 = luma(r2);
-          return (l2 < lo || l2 > hi) ? r1 : r2;
+          vec3 r1 = 0.5 * (pack(tex(p + dir * (1.0 / 3.0 - 0.5))) + pack(tex(p + dir * (2.0 / 3.0 - 0.5))));
+          vec3 r2 = r1 * 0.5 + 0.25 * (pack(tex(p - dir * 0.5)) + pack(tex(p + dir * 0.5)));
+          float l2 = dot(r2, vec3(0.299, 0.587, 0.114));
+          return unpack((l2 < lo || l2 > hi) ? r1 : r2);
         }
 
         // ACES filmic fit (Stephen Hill), matching three.js.
@@ -179,7 +184,7 @@ export class Pipeline {
             uv += h * uHaze * 0.011 * smoothstep(0.12, 0.75, r);
           }
 
-          vec3 col = uFXAA > 0.5 ? sceneAA(uv) : tex(uv);
+          vec3 col = sceneAA(uv);
           if (uAberration > 0.0004) {
             vec2 o = (uv - 0.5) * r * uAberration;
             col.r = mix(col.r, tex(uv + o).r, 0.85);
@@ -315,7 +320,8 @@ export class Pipeline {
     c.tScene.value = this.target.texture;
     c.tBloom.value = this.mips[0].texture;
     c.tGlare.value = this.mips[Math.min(3, this.levels - 1)].texture;
-    c.uFXAA.value = this.samples > 0 ? 0 : 1;
+    // With MSAA only the very bright edges are left to smooth.
+    c.uFXAA.value = this.samples > 0 ? 0.16 : 0.03;
     this.pass(this.compositeMat, null);
 
     for (const o of overlays) {

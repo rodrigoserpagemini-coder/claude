@@ -1,6 +1,6 @@
 import { SUN, ZONES, depthAt, distForRadii, zoneIndex } from '../config.js';
-import { ACHIEVEMENTS, LIVERIES, MISSIONS, UPGRADES, dailyFor, starTotal } from '../game/campaign.js';
-import { $, clock, el, fmt, icon, stars } from './dom.js';
+import { ACHIEVEMENTS, HELP, LIVERIES, MISSIONS, UPGRADES, dailyFor, starTotal } from '../game/campaign.js';
+import { $, clock, el, fmt, icon, shareSheet, stars } from './dom.js';
 import { ribbon } from './hud.js';
 
 const radii = (r) => fmt(r, r % 1 ? 2 : 0);
@@ -264,7 +264,7 @@ export class Menus {
     return el('section', {}, el('div.col', {}, this.head('Ajustes'),
       row('Qualidade gráfica', 'No automático, o jogo se adapta à sua placa de vídeo', seg('quality', [['auto', 'Auto'], ['low', 'Baixa'], ['medium', 'Média'], ['high', 'Alta'], ['ultra', 'Ultra']], (v) => g.quality.set(v))),
       document.fullscreenEnabled ? row('Tela cheia', g.touchDevice ? '' : 'Ou aperte F a qualquer momento', el('div.segmented.full', { role: 'group' }, [[true, 'Sim'], [false, 'Não']].map(([v, t]) => el('button', { className: !!document.fullscreenElement === v ? 'on' : '', onclick: () => g.fullscreen(v) }, t)))) : null,
-      row('Câmera', 'Troque durante o voo com a tecla C', seg('view', [['chase', 'Externa'], ['cockpit', 'Cabine']], (v) => { g.view = v; })),
+      row('Câmera', g.touchDevice ? 'Troque durante o voo pelo botão no alto da tela' : 'Troque durante o voo com a tecla C', seg('view', [['chase', 'Externa'], ['cockpit', 'Cabine']], (v) => { g.view = v; })),
       row('Música', '', slide('music', 0, 1, 0.05, pct)),
       row('Efeitos sonoros', '', slide('sfx', 0, 1, 0.05, pct)),
       row('Sensibilidade', '', slide('sens', 0.5, 2, 0.05, (v) => `${fmt(v, 2)}×`)),
@@ -309,11 +309,13 @@ export class Menus {
       const say = (t) => { label.textContent = t; setTimeout(() => { label.textContent = 'Salvar imagem'; }, 1800); };
       const blob = await g.snapshot(this.caption ? lines : null);
       if (!blob) { say('Não deu certo'); return; }
-      const file = new File([blob], name, { type: 'image/png' });
-      if (g.touchDevice && navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file] }); } catch { /* cancelled */ } return; }
-      const a = el('a', { href: URL.createObjectURL(blob), download: name });
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      if (await shareSheet({ files: [new window.File([blob], name, { type: 'image/png' })] })) return;
+      const url = URL.createObjectURL(blob);
+      // The browsers built into apps, and any page shown inside another, drop
+      // downloads without a word. There the picture opens, to be saved by hand.
+      if (g.touchDevice || window.self !== window.top) { this.picture(url); return; }
+      el('a', { href: url, download: name }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
       say('Imagem salva');
     } }, el('span', {}, 'Salvar imagem'));
     return el('section', {}, tag,
@@ -322,6 +324,15 @@ export class Menus {
         el('div', {}, save,
           el('button.ghost', { onclick: (e) => { this.caption = !this.caption; tag.hidden = !this.caption; e.currentTarget.textContent = this.caption ? 'Sem legenda' : 'Com legenda'; } }, this.caption ? 'Sem legenda' : 'Com legenda'),
           el('button.ghost', { onclick: () => this.back() }, 'Voltar'))));
+  }
+
+  picture(src) {
+    const d = el('dialog.picture', { onkeydown: (e) => e.stopPropagation(), onclose: () => { d.remove(); URL.revokeObjectURL(src); } },
+      el('img', { src, alt: 'Foto do seu mergulho' }),
+      el('p', {}, this.game.touchDevice ? 'Toque e segure a imagem para salvar' : 'Clique na imagem com o botão direito para salvar'),
+      el('button.ghost', { onclick: () => d.close() }, 'Fechar'));
+    this.root.append(d);
+    d.showModal();
   }
 
   keys(pulse) {
@@ -340,10 +351,9 @@ export class Menus {
 
   results(r) {
     const g = this.game, d = r.dive, mode = r.mode, m = mode.mission;
-    const touched = r.won && d.finish >= SUN.diveLength * 0.999;
-    const title = touched ? 'Você tocou o Sol' : r.won ? 'Missão cumprida' : r.cause === 'abort' ? 'Mergulho encerrado' : 'Escudo rompido';
+    const title = d.touched ? 'Você tocou o Sol' : r.won ? 'Missão cumprida' : r.cause === 'abort' ? 'Mergulho encerrado' : 'Escudo rompido';
     const gap = Math.abs(r.radii - SUN.parkerRadii);
-    const verdict = touched ? 'Da borda da coroa à fotosfera. Nenhuma nave, real ou de ficção, chega mais perto do que isso.'
+    const verdict = d.touched ? 'Você alcançou a fotosfera, a superfície visível do Sol, a 5.500 °C. Nenhuma nave real chegou nem perto disso.'
       : r.won ? m?.fact ?? ''
         : `${CAUSES[r.cause] ?? ''} ${r.cause === 'abort' ? '' : r.radii < SUN.parkerRadii ? `Mesmo assim, você passou ${fmt(gap, 2)} raios além da Parker.` : `Faltaram ${fmt(gap, 2)} raios para alcançar a Parker.`}`;
     const line = (k, v) => [el('dt', {}, k), el('dd', {}, v)];
@@ -352,12 +362,17 @@ export class Menus {
     const again = r.won ? 'Voar de novo' : 'Tentar de novo';
     const main = next ? el('button.primary', { 'data-first': true, onclick: () => g.play({ type: 'mission', mission: next }) }, el('span', {}, 'Próxima missão'), el('small', {}, next.name))
       : el('button.primary', { 'data-first': true, onclick: () => g.retry() }, el('span', {}, again), m ? el('small', {}, m.name) : null);
-    const share = el('button.copy', { onclick: async () => { const text = this.shareText(r); try { if (navigator.share && g.touchDevice) await navigator.share({ text }); else { await navigator.clipboard.writeText(text); share.firstChild.textContent = 'Resultado copiado'; } } catch { share.firstChild.textContent = 'Não foi possível copiar'; } } }, el('span', {}, 'Copiar resultado'));
+    const share = el('button.copy', { onclick: async () => {
+      const text = this.shareText(r);
+      if (await shareSheet({ text })) return;
+      try { await navigator.clipboard.writeText(text); share.firstChild.textContent = 'Resultado copiado'; } catch { share.firstChild.textContent = 'Não foi possível copiar'; }
+    } }, el('span', {}, 'Copiar resultado'));
     return el('section', {}, el('div.col', {},
       el('h2.big', {}, title),
       el('p.score', {}, el('b', {}, fmt(r.radii, 2)), el('i', {}, 'R☉'), el('span', {}, r.record ? 'novo recorde' : 'do centro do Sol'), share),
       r.earned ? el('ul.goals.earned', {}, m.stars.map(([t], i) => el('li', { className: r.stars[i] ? 'on' : '', style: { '--i': i } }, stars([r.stars[i]], 20), t))) : null,
       el('p.lead', {}, verdict),
+      r.help ? el('p.help', {}, `A base vai reforçar o escudo: na próxima tentativa ele esquenta ${Math.round(r.help * HELP.heat * 100)} % mais devagar e cada batida pesa ${Math.round(r.help * HELP.hit * 100)} % menos.`) : null,
       el('dl.tally', {},
         line('Dados enviados', `${fmt(r.banked)} Gb`), r.lost > 0 ? line('Perdidos com a nave', `${fmt(r.lost)} Gb`) : null, r.reward ? line('Prêmio pelas estrelas', `${fmt(r.reward)} Gb`) : null,
         line('Pontos', fmt(r.points)), line('Tempo', clock(d.time)), line('Raspões', `${st.grazes}${st.close ? `, ${st.close} por um triz` : ''}`), line('Batidas', String(st.hits)), line('Velocidade', `${fmt(Math.round(st.maxSpeed))} km/s`)),

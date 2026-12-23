@@ -13,7 +13,7 @@ import { $, fmt } from '../ui/dom.js';
 import { HUD } from '../ui/hud.js';
 import { Menus } from '../ui/menus.js';
 import { World } from '../world/World.js';
-import { ACHIEVEMENTS, LIVERIES, MISSIONS, STAR_REWARD, UPGRADES, dailyFor, loadoutFor } from './campaign.js';
+import { ACHIEVEMENTS, HELP, LIVERIES, MISSIONS, STAR_REWARD, UPGRADES, dailyFor, loadoutFor, reinforce } from './campaign.js';
 import { Cockpit } from './Cockpit.js';
 import { Dive } from './Dive.js';
 import { FieldRenderer } from './Field.js';
@@ -304,9 +304,11 @@ export class Game {
     const m = mode.mission;
     let opts, goalText = '', title, sub;
     if (mode.type === 'mission') {
-      opts = { from: m.from, to: m.to, goal: m.goal, rules: m.rules, loadout: loadoutFor(save.levels) };
+      const losses = save.losses[m.id] ?? 0;
+      opts = { from: m.from, to: m.to, goal: m.goal, rules: m.rules, loadout: reinforce(loadoutFor(save.levels), losses) };
       title = m.name;
       sub = m.goal.type === 'radii' ? `Chegue a ${fmt(m.goal.to, m.goal.to % 1 ? 2 : 0)} raios solares` : m.brief;
+      if (losses) sub = `${sub.replace(/\.$/, '')}. A base reforçou o seu escudo.`;
     } else if (mode.type === 'daily') {
       const day = (mode.day = dailyFor());
       opts = { from: SUN.startRadii, seed: day.seed, rules: day.rules, loadout: day.load };
@@ -476,6 +478,10 @@ export class Game {
         s.stars[m.id] = r.stars;
         const next = MISSIONS[MISSIONS.indexOf(m) + 1];
         r.next = next ?? null;
+        delete s.losses[m.id];
+      } else if (d.cause !== 'abort') {
+        s.losses[m.id] = (s.losses[m.id] ?? 0) + 1;
+        r.help = Math.min(s.losses[m.id], HELP.most);
       }
     }
     if (d.from >= 20 && mode.type !== 'daily') {
@@ -567,7 +573,7 @@ export class Game {
         au.sfx('hit', { pan: side[0] });
         this.dilate(0.3, 0.16);
         this.input.rumble(1, 260);
-        this.note(`+${Math.round(26 * d.load.hitDamage)} % de calor`, 'bad');
+        this.note(`+${Math.round(b.heat)} % de calor`, 'bad');
         if (d.heat < 100 && d.heat > 80) this.say('Escudo crítico');
         break;
       }
@@ -582,13 +588,13 @@ export class Game {
       }
       case 'crystal':
         this.sparks.burst(a.x, a.y, -0.4, 34, { color: '#66f0ff', speed: 6, life: 0.7, size: 22, gain: 2.6, home: 1 });
-        this.note(`−${Math.round(20 * d.load.coolant)} %`, 'cool');
+        this.note(`−${Math.round(b.cooled)} %`, 'cool');
         au.sfx('crystal');
         this.advance('crystal');
         break;
       case 'cell':
         this.sparks.burst(a.x, a.y, -0.4, 30, { color: '#b58cff', speed: 6, life: 0.7, size: 22, gain: 2.6, home: 1 });
-        this.note('+35 de energia', 'energy');
+        this.note(`+${b.energy} de energia`, 'energy');
         au.sfx('cell');
         break;
       case 'orb':
@@ -681,7 +687,7 @@ export class Game {
       case 'complete': {
         this.state = 'outro'; this.stateTime = 0;
         this.input.active = false;
-        this.touched = d.finish >= SUN.diveLength * 0.999;
+        this.touched = d.touched;
         this.field.clear(0, Infinity);
         this.pose = POSES.outro;
         this.hud.banner(null); this.hud.hint(null); this.hud.end();
