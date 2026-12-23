@@ -115,7 +115,10 @@ export class StrandBatch extends Batch {
           vec3 nn = cos(ang) * n + sin(ang) * k;
           p = applyBend(p + nn * r);
           vN = nn; vV = cameraPosition - p;
-          vS = vec4(t * len, iB.z, iD.x + uHue * 0.5, iD.y);
+          // Plasma sweeping past the lens cools to ember red instead of
+          // blowing the picture out to white.
+          float near = smoothstep(1.0, 12.0, length(vV));
+          vS = vec4(t * len, iB.z, iD.x + uHue * 0.5 - 0.34 * (1.0 - near), iD.y * (0.4 + 0.6 * near));
           vTint = vec3(iE.z, 0.0, t);
           gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
         }
@@ -197,6 +200,7 @@ export class GlowBatch extends Batch {
             curve(iA, iB, iE.xy, t, p, n, k, len);
             gl_Position = projectionMatrix * viewMatrix * vec4(applyBend(p + n * position.y * iC.w), 1.0);
             ends = smoothstep(0.0, iD.z, t) * smoothstep(1.0, 1.0 - iD.w, t);
+            ends *= 0.3 + 0.7 * smoothstep(1.0, 12.0, length(p - cameraPosition));
           }
           vS = vec4(position.y, iD.x + uHue, iD.y * ends, iB.w * ends);
           vT = vec2(iE.z, t);

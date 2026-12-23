@@ -1,535 +1,672 @@
 import {
-  BoxGeometry, CanvasTexture, Color, LinearFilter, LinearMipmapLinearFilter, CylinderGeometry, Group, InstancedMesh, Matrix4,
-  Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, PointLight, ShaderMaterial,
-  SRGBColorSpace, Vector2, Vector3,
+  BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, CapsuleGeometry, CatmullRomCurve3, CircleGeometry, Color,
+  CylinderGeometry, DirectionalLight, DoubleSide, Group, HemisphereLight, InstancedMesh, Matrix4, Mesh,
+  MeshBasicMaterial, MeshStandardMaterial, PerspectiveCamera, PlaneGeometry, PointLight, Quaternion,
+  RepeatWrapping, Scene, SphereGeometry, SRGBColorSpace, TorusGeometry, TubeGeometry, Vector3,
 } from 'three';
-import { HEAT, PACE, ZONES } from '../config.js';
-import { clamp, damp } from '../core/math.js';
-import { noiseGLSL } from '../fx/noise.glsl.js';
-import { drawRadar } from '../ui/Radar.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { TAU, clamp, clamp01, damp, lerp, noise1, smoothstep } from '../core/math.js';
+import { CenterScreen, NavScreen, SystemsScreen, paintDial } from './screens.js';
 
-const MONO = "'IBM Plex Mono', ui-monospace, Menlo, Consolas, monospace";
-const DISPLAY = "'Big Shoulders Display', 'Arial Narrow', Impact, sans-serif";
-const MAX_CRACKS = 6;
-const tmpM = new Matrix4();
-const tmpC = new Color();
+const FOV = 58;
+const MM = 0.001;
+const HALF = 920;              // dash half-width, mm
+const DEPTH = 330;             // dash height along its slope, mm
 
-function canvasTexture(w, h) {
+function canvasTexture(w, h, paint, { repeat = false, srgb = true } = {}) {
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
+  paint(c.getContext('2d'), w, h);
   const t = new CanvasTexture(c);
-  t.colorSpace = SRGBColorSpace;
-  // Mipmaps blur small text at this viewing distance; plain linear stays crisp.
-  t.generateMipmaps = false;
-  t.minFilter = LinearFilter;
-  return { canvas: c, ctx: c.getContext('2d'), tex: t };
+  if (srgb) t.colorSpace = SRGBColorSpace;
+  if (repeat) t.wrapS = t.wrapT = RepeatWrapping;
+  t.anisotropy = 8;
+  return t;
 }
 
-// Panel face: brushed dark composite with seams, screws and the names of the
-// Parker Solar Probe's instrument suites stencilled above their switches.
-function dashboardTexture() {
-  const { canvas, ctx, tex } = canvasTexture(1024, 256);
-  ctx.fillStyle = '#17120f';
-  ctx.fillRect(0, 0, 1024, 256);
-  for (let i = 0; i < 2600; i++) {
-    ctx.fillStyle = `rgba(255,240,220,${Math.random() * 0.035})`;
-    ctx.fillRect(Math.random() * 1024, Math.random() * 256, Math.random() * 60, 1);
-  }
-  ctx.strokeStyle = 'rgba(0,0,0,0.7)';
-  ctx.lineWidth = 3;
-  for (const x of [170, 340, 684, 854]) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 256); ctx.stroke(); }
-  ctx.strokeStyle = 'rgba(255,240,220,0.06)';
-  ctx.lineWidth = 1;
-  for (const x of [172, 342, 686, 856]) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 256); ctx.stroke(); }
-  for (const [x, y] of [[14, 14], [1010, 14], [14, 242], [1010, 242], [184, 14], [840, 14]]) {
-    ctx.fillStyle = '#3a3230'; ctx.beginPath(); ctx.arc(x, y, 5, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = '#0b0807'; ctx.beginPath(); ctx.moveTo(x - 3, y); ctx.lineTo(x + 3, y); ctx.stroke();
-  }
-  ctx.font = `500 15px ${MONO}`;
-  ctx.fillStyle = 'rgba(247,235,219,0.55)';
-  ctx.textAlign = 'center';
-  const labels = ['FIELDS', 'WISPR', 'SWEAP', 'ISʘIS'];
-  labels.forEach((l, i) => ctx.fillText(l, 60 + i * 60 - (i > 1 ? 0 : 0), 186));
-  ctx.fillText('TPS', 930, 186);
-  ctx.fillText('RCS', 990, 186);
-  ctx.fillStyle = 'rgba(255,106,26,0.7)';
-  ctx.font = `600 13px ${MONO}`;
-  ctx.textAlign = 'left';
-  ctx.fillText('ÍCARO-1 · CABINE DE MERGULHO', 24, 36);
-  // Hazard stripes along the bottom edge.
-  ctx.save();
-  ctx.beginPath(); ctx.rect(0, 226, 1024, 30); ctx.clip();
-  for (let x = -40; x < 1064; x += 28) {
-    ctx.fillStyle = 'rgba(255,200,87,0.22)';
-    ctx.beginPath(); ctx.moveTo(x, 256); ctx.lineTo(x + 14, 256); ctx.lineTo(x + 44, 226); ctx.lineTo(x + 30, 226); ctx.fill();
-  }
-  ctx.restore();
-  // The panel is seen at a steep, shrinking angle: keep mipmaps so its fine
-  // texture doesn't shimmer.
-  tex.generateMipmaps = true;
-  tex.minFilter = LinearMipmapLinearFilter;
-  tex.anisotropy = 4;
-  return tex;
+const clean = (g) => {
+  const n = g.index ? g.toNonIndexed() : g;
+  for (const k of Object.keys(n.attributes)) if (!['position', 'normal', 'uv'].includes(k)) n.deleteAttribute(k);
+  return n;
+};
+const merge = (list) => mergeGeometries(list.map(clean));
+
+// The dash is a curved surface that wraps around the pilot. x runs across it
+// and y down from the lip, both in millimetres, so instruments, printed labels
+// and switches all share one drawing.
+function surface(x, y) {
+  const u = x / HALF, w = u * u;
+  const top = -0.212 - 0.055 * w - 0.03 * w * w, back = -0.8 + 0.25 * w;
+  const v = y * MM;
+  return new Vector3(x * MM * (1 - 0.06 * w), top - v * 0.86, back + v * 0.51);
+}
+const eps = 2;
+function frame(x, y, lift = 0, spin = 0) {
+  const p = surface(x, y);
+  const right = surface(x + eps, y).sub(surface(x - eps, y)).normalize();
+  const up = surface(x, y - eps).sub(surface(x, y + eps)).normalize();
+  const out = new Vector3().crossVectors(right, up).normalize();
+  up.crossVectors(out, right);
+  const m = new Matrix4().makeBasis(right, up, out);
+  if (spin) m.multiply(new Matrix4().makeRotationZ(spin));
+  return m.setPosition(p.addScaledVector(out, lift * MM));
 }
 
-// First-person cabin: a hexagonal canopy frame with LED strips, a dashboard
-// carrying three live displays (radar, telemetry, systems), a glass pane that
-// chars with heat and cracks on impacts, a heads-up reticle with a
-// flight-path marker, interior lighting and alarm beacons. Everything hangs
-// off the camera and is laid out from the view frustum so it fits any
-// aspect ratio.
+// The cabin of Ícaro-1, seen by its pilot. It lives in its own scene with its
+// own camera and lights and is drawn over the finished frame at full canvas
+// resolution, so instruments stay sharp even when the world renders at half
+// size. Nothing is drawn over the view ahead except thin cracks after a hit,
+// and those stay near the edges and seal themselves.
 export class Cockpit {
-  constructor(camera) {
-    this.camera = camera;
-    this.root = new Group();
-    this.root.visible = false;
-    camera.add(this.root);
-    this.frame = new Group();
-    this.root.add(this.frame);
+  constructor() {
+    this.scene = new Scene();
+    this.camera = new PerspectiveCamera(FOV, 1, 0.05, 12);
+    this.cabin = new Group();
+    this.scene.add(this.cabin);
+    this.sway = { x: 0, y: 0, r: 0, p: 0 };
+    this.head = new Vector3();
+    this.stick = { x: 0, y: 0 };
+    this.throttle = 0.4;
+    this.alarm = 0;
+    this.flash = 0;
+    this.blink = 0;
+    this.turn = 0;
+    this.accent = new Color('#ffcf87');
+
+    this.materials();
+    this.lights();
+    this.buildDash();
+    this.buildInstruments();
+    this.buildControls();
+    this.buildTrinkets();
+    this.buildCracks();
+    this.resize(16 / 9);
+  }
+
+  materials() {
+    const grain = canvasTexture(256, 256, (g, w, h) => {
+      const img = g.createImageData(w, h);
+      for (let i = 0; i < w * h; i++) {
+        const v = 128 + (Math.random() - 0.5) * 70;
+        img.data.set([v, v, v, 255], i * 4);
+      }
+      g.putImageData(img, 0, 0);
+      g.globalAlpha = 0.5;
+      g.filter = 'blur(1.2px)';
+      g.drawImage(g.canvas, 0, 0);
+    }, { repeat: true, srgb: false });
+    grain.repeat.set(10, 3);
+    const weave = canvasTexture(128, 128, (g, w, h) => {
+      g.fillStyle = '#808080'; g.fillRect(0, 0, w, h);
+      for (let y = 0; y < h; y += 4) for (let x = 0; x < w; x += 4) {
+        const v = ((x + y) / 4) % 2 ? 165 : 95;
+        g.fillStyle = `rgb(${v},${v},${v})`; g.fillRect(x, y, 3, 3);
+      }
+    }, { repeat: true, srgb: false });
+    weave.repeat.set(5, 5);
 
     this.mats = {
-      strut: new MeshStandardMaterial({ color: '#1c1917', roughness: 0.45, metalness: 0.7 }),
-      matte: new MeshStandardMaterial({ color: '#0e0b0a', roughness: 0.95, metalness: 0.0 }),
-      trim: new MeshStandardMaterial({ color: '#4a4038', roughness: 0.3, metalness: 0.9 }),
-      led: new MeshStandardMaterial({ color: '#000000', emissive: '#ff7a2e', emissiveIntensity: 1.6 }),
-      dash: new MeshStandardMaterial({ map: dashboardTexture(), roughness: 0.7, metalness: 0.3 }),
-      body: new MeshStandardMaterial({ color: '#120e0c', roughness: 0.6, metalness: 0.5 }),
-      bezel: new MeshStandardMaterial({ color: '#0a0808', roughness: 0.35, metalness: 0.6 }),
+      leather: new MeshStandardMaterial({ color: '#2a2422', roughness: 0.72, metalness: 0.05, bumpMap: grain, bumpScale: 0.7 }),
+      frame: new MeshStandardMaterial({ color: '#4c4a4c', roughness: 0.42, metalness: 0.75 }),
+      dark: new MeshStandardMaterial({ color: '#17161a', roughness: 0.5, metalness: 0.45 }),
+      steel: new MeshStandardMaterial({ color: '#a9adb4', roughness: 0.3, metalness: 0.95 }),
+      gold: new MeshStandardMaterial({ color: '#f0b445', roughness: 0.32, metalness: 0.55, emissive: '#5a3606', emissiveIntensity: 0.5 }),
+      orange: new MeshStandardMaterial({ color: '#e2571a', roughness: 0.5, metalness: 0.1 }),
+      glove: new MeshStandardMaterial({ color: '#cfc9be', roughness: 0.85, bumpMap: weave, bumpScale: 0.5 }),
+      rubber: new MeshStandardMaterial({ color: '#2b2a2d', roughness: 0.7, metalness: 0.05 }),
+      lining: new MeshStandardMaterial({ color: '#35302e', roughness: 0.8, metalness: 0.05, bumpMap: grain, bumpScale: 0.6, side: DoubleSide }),
     };
+    this.strip = new MeshBasicMaterial({ color: '#ffcf87', toneMapped: false });
+  }
 
-    // Displays.
-    this.screens = {
-      radar: canvasTexture(320, 320),
-      tele: canvasTexture(640, 320),
-      sys: canvasTexture(320, 320),
-    };
-    this.screenMats = {};
-    for (const [k, s] of Object.entries(this.screens)) {
-      this.screenMats[k] = new MeshBasicMaterial({ map: s.tex, color: new Color(1.25, 1.25, 1.25) });
-    }
-    this.redrawIn = 0;
-    this.history = new Array(80).fill(0);
-    this.historyIn = 0;
+  lights() {
+    this.key = new DirectionalLight('#fff', 4);
+    this.key.castShadow = true;
+    this.key.shadow.mapSize.set(1024, 1024);
+    const c = this.key.shadow.camera;
+    c.left = -1.1; c.right = 1.1; c.top = 0.9; c.bottom = -0.9; c.near = 0.5; c.far = 6;
+    this.key.shadow.bias = -0.0008;
+    this.key.shadow.normalBias = 0.006;
+    this.key.shadow.radius = 3;
+    this.key.target.position.set(0, -0.15, -0.5);
+    this.fill = new HemisphereLight('#fff', '#fff', 1);
+    // Cabin light behind the pilot's shoulder, screen glow and the red alarm.
+    this.lamp = new PointLight('#ffe2bd', 0.62, 2.6, 1.5);
+    this.lamp.position.set(-0.25, 0.32, 0.25);
+    this.glow = new PointLight('#7fdcff', 0.05, 0.9, 1.8);
+    this.glow.position.set(0, -0.2, -0.55);
+    this.red = new PointLight('#ff2a12', 0, 2.5, 1.5);
+    this.red.position.set(0, 0.4, -0.25);
+    this.scene.add(this.key, this.key.target, this.fill, this.lamp, this.glow, this.red);
+  }
 
-    // Glass.
-    this.cracks = [];
-    this.glassUniforms = {
-      uTime: { value: 0 },
-      uHeat: { value: 0 },
-      uShield: { value: 0 },
-      uAspect: { value: 1 },
-      uMarker: { value: new Vector2() },
-      uReticle: { value: 1 },
-      uCracks: { value: Array.from({ length: MAX_CRACKS }, () => new Vector3()) },
-      uFlash: { value: 0 },
-    };
-    this.glassMat = new ShaderMaterial({
-      uniforms: this.glassUniforms,
-      transparent: true,
-      depthWrite: false,
-      vertexShader: /* glsl */ `
-        varying vec2 vUv;
-        void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
-      `,
-      fragmentShader: /* glsl */ `
-        ${noiseGLSL}
-        uniform float uTime, uHeat, uShield, uAspect, uReticle, uFlash;
-        uniform vec2 uMarker;
-        uniform vec3 uCracks[${MAX_CRACKS}];
-        varying vec2 vUv;
-        float hash(float n) { return fract(sin(n) * 43758.5453); }
-        void main() {
-          vec2 q = (vUv - 0.5) * 2.2;              // ≈ normalised screen coords
-          vec2 qa = q * vec2(uAspect, 1.0);
-          float edge = smoothstep(0.55, 1.15, length(q * vec2(0.85, 1.0)));
+  add(geo, mat, { cast = true, receive = true, parent = this.cabin } = {}) {
+    const m = new Mesh(geo, mat);
+    m.castShadow = cast; m.receiveShadow = receive;
+    parent.add(m);
+    return m;
+  }
 
-          // Scorching creeps in from the corners of the pane as the shield
-          // heats: a smooth gradient, never a mottled pattern over the view.
-          float corner = smoothstep(0.95, 1.45, length(q * vec2(0.9, 1.0)));
-          vec3 col = vec3(0.05, 0.02, 0.015);
-          float alpha = corner * (0.1 + uHeat * 0.3);
+  // --- structure ----------------------------------------------------------------
 
-          // Sheen streak.
-          float sheen = smoothstep(0.03, 0.0, abs(q.x * 0.5 + q.y - 0.9)) * 0.06;
-          col += vec3(1.0, 0.8, 0.6) * sheen; alpha += sheen;
-
-          // Impact cracks: radial fractures plus a couple of concentric rings.
-          float crack = 0.0;
-          for (int i = 0; i < ${MAX_CRACKS}; i++) {
-            vec3 c = uCracks[i];
-            if (c.z <= 0.0) continue;
-            vec2 d = (q - c.xy) * vec2(uAspect, 1.0);
-            float r = length(d);
-            float ang = atan(d.y, d.x);
-            float seed = float(i) * 7.13;
-            float wob = snoise(vec3(d * 6.0, seed)) * 0.35;
-            float radial = pow(abs(sin(ang * (4.0 + hash(seed) * 3.0) + seed + wob)), 90.0);
-            radial *= smoothstep(0.42 * c.z, 0.0, r);
-            float rings = smoothstep(0.006, 0.0, abs(r - 0.05 - wob * 0.02)) + 0.6 * smoothstep(0.005, 0.0, abs(r - 0.11 + wob * 0.03));
-            rings *= step(0.2, fract(ang * 1.3 + seed));
-            float star = smoothstep(0.03, 0.0, r) * 0.8;
-            crack += (radial + rings + star) * c.z;
-          }
-          crack = clamp(crack, 0.0, 1.0);
-          col = mix(col, vec3(0.92, 0.95, 1.0), crack);
-          alpha = max(alpha, crack * 0.7);
-
-          // Heads-up reticle and flight-path marker, drawn in amber.
-          vec3 amber = vec3(1.0, 0.72, 0.3);
-          float rr = length(qa);
-          float ret = smoothstep(0.004, 0.0, abs(rr - 0.06)) * step(0.35, abs(fract(atan(qa.y, qa.x) / 1.5708) - 0.5) * 2.0);
-          ret += smoothstep(0.003, 0.0, abs(qa.y)) * step(0.1, abs(qa.x)) * step(abs(qa.x), 0.16);
-          vec2 m = (q - uMarker) * vec2(uAspect, 1.0);
-          float mk = smoothstep(0.004, 0.0, abs(length(m) - 0.022));
-          mk += smoothstep(0.003, 0.0, abs(m.y)) * step(0.022, abs(m.x)) * step(abs(m.x), 0.045);
-          mk += smoothstep(0.003, 0.0, abs(m.x)) * step(0.022, m.y) * step(m.y, 0.04);
-          float hud = (ret * 0.8 + mk) * uReticle;
-          col = mix(col, amber * 1.4, clamp(hud, 0.0, 1.0));
-          alpha = max(alpha, hud * 0.85);
-
-          // Magnetic shield: cyan field shimmer at the edges of the pane.
-          float fieldLines = pow(abs(sin(q.y * 30.0 + uTime * 6.0 + snoise(vec3(q * 2.0, uTime)) * 3.0)), 20.0);
-          float sh = uShield * edge * (0.35 + 0.65 * fieldLines);
-          col = mix(col, vec3(0.4, 0.95, 1.0) * 1.5, clamp(sh, 0.0, 1.0));
-          alpha = max(alpha, sh * 0.6);
-
-          col += vec3(1.0, 0.4, 0.2) * uFlash; alpha = max(alpha, uFlash * 0.3);
-          gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.95));
+  buildDash() {
+    // Printed panel, drawn in the same millimetre grid the instruments use.
+    const W = 2048, H = 512;
+    const paint = (g, w, h) => {
+      const base = g.createLinearGradient(0, 0, 0, h);
+      base.addColorStop(0, '#6d675f'); base.addColorStop(1, '#5a554e');
+      g.fillStyle = base; g.fillRect(0, 0, w, h);
+      g.setTransform(w / (HALF * 2), 0, 0, h / DEPTH, w / 2, 0);
+      const plate = (x, y, pw, ph, tone) => {
+        g.fillStyle = tone; g.beginPath(); g.roundRect(x, y, pw, ph, 7); g.fill();
+        g.strokeStyle = 'rgba(0,0,0,0.55)'; g.lineWidth = 1.6; g.stroke();
+        g.strokeStyle = 'rgba(255,255,255,0.10)'; g.lineWidth = 0.8;
+        g.beginPath(); g.moveTo(x + 7, y + 1.6); g.lineTo(x + pw - 7, y + 1.6); g.stroke();
+        g.fillStyle = 'rgba(20,18,16,0.8)';
+        for (const sx of [x + 7, x + pw - 7]) for (const sy of [y + 7, y + ph - 7]) {
+          g.beginPath(); g.arc(sx, sy, 2.4, 0, TAU); g.fill();
         }
-      `,
-    });
-
-    // Interior light, alarm beacon and shield light.
-    this.cabinLight = new PointLight('#ffb27a', 0.35, 2.5, 1.5);
-    this.alarmLight = new PointLight('#ff2a1a', 0, 2.2, 1.5);
-    this.shieldLight = new PointLight('#5cf2ff', 0, 2.2, 1.5);
-    this.root.add(this.cabinLight, this.alarmLight, this.shieldLight);
-
-    this.shake = new Vector3();
-    this.lag = new Vector2();
-  }
-
-  // Build geometry from the frustum at a reference depth.
-  layout(aspect, fovDeg) {
-    for (const child of [...this.frame.children]) {
-      child.geometry?.dispose();
-      this.frame.remove(child);
-    }
-    const D = 0.6;
-    const hh = D * Math.tan((fovDeg * Math.PI) / 360);
-    const hw = hh * aspect;
-    const P = (u, v) => [u * hw, v * hh];
-    this.glassUniforms.uAspect.value = aspect;
-    this.dims = { hh, hw, D };
-
-    const strut = (a, b, thick, z, mat) => {
-      const [x1, y1] = a, [x2, y2] = b;
-      const len = Math.hypot(x2 - x1, y2 - y1);
-      const m = new Mesh(new BoxGeometry(len, thick, 0.05), mat);
-      m.position.set((x1 + x2) / 2, (y1 + y2) / 2, z);
-      m.rotation.z = Math.atan2(y2 - y1, x2 - x1);
-      this.frame.add(m);
-      return m;
-    };
-
-    // Canopy: two slanted pillars, a top bow and two upper braces.
-    const t = hh * 0.07;
-    const zF = -D * 1.05;
-    const frame = [
-      [P(-1.02, -0.52), P(-0.66, 1.08)],
-      [P(1.02, -0.52), P(0.66, 1.08)],
-      [P(-0.72, 0.84), P(0.72, 0.84)],
-      [P(-0.8, 0.25), P(-1.2, 0.35)],
-      [P(0.8, 0.25), P(1.2, 0.35)],
-    ];
-    for (const [a, b] of frame) {
-      strut(a, b, t, zF, this.mats.strut);
-      // LED strip on the inner lip, a hair closer to the pilot.
-      const inward = a[0] < 0 || b[0] < 0 ? 1 : -1;
-      const off = t * 0.35;
-      const vertical = Math.abs(b[1] - a[1]) > Math.abs(b[0] - a[0]);
-      const shift = vertical ? [off * inward, 0] : [0, -off];
-      strut([a[0] + shift[0], a[1] + shift[1]], [b[0] + shift[0], b[1] + shift[1]], t * 0.12, zF + 0.03, this.mats.led);
-      strut([a[0] - shift[0], a[1] - shift[1]], [b[0] - shift[0], b[1] - shift[1]], t * 0.18, zF + 0.028, this.mats.trim);
-    }
-
-    // Dashboard body, face and glare shield.
-    const dashTop = -0.5 * hh;
-    const dashH = 0.62 * hh;
-    const body = new Mesh(new BoxGeometry(hw * 2.4, dashH, 0.4), this.mats.body);
-    body.position.set(0, dashTop - dashH / 2, -D - 0.201);
-    const face = new Mesh(new PlaneGeometry(hw * 2.3, dashH), this.mats.dash);
-    face.position.set(0, dashTop - dashH / 2, -D);
-    const shelf = new Mesh(new BoxGeometry(hw * 2.4, 0.012, 0.42), this.mats.matte);
-    shelf.position.set(0, dashTop + 0.004, -D - 0.2);
-    this.frame.add(body, face, shelf);
-
-    // Screens: radar | telemetry | systems, scaled to fit narrow views.
-    const sH = 0.36 * hh;
-    const sizes = { radar: [sH, sH], tele: [sH * 2, sH], sys: [sH, sH] };
-    const gap = sH * 0.18;
-    const total = sH * 4 + gap * 2;
-    const scale = Math.min(1, (hw * 1.9) / total);
-    const cy = dashTop - dashH * 0.4;
-    let x = -total * scale / 2;
-    for (const key of ['radar', 'tele', 'sys']) {
-      const [w, h] = sizes[key].map((v) => v * scale);
-      const bezel = new Mesh(new BoxGeometry(w * 1.08, h * 1.12, 0.02), this.mats.bezel);
-      bezel.position.set(x + w / 2, cy, -D + 0.004);
-      const screen = new Mesh(new PlaneGeometry(w, h), this.screenMats[key]);
-      screen.position.set(x + w / 2, cy, -D + 0.016);
-      this.frame.add(bezel, screen);
-      x += w + gap * scale;
-    }
-
-    // Binnacle hood over the centre display.
-    const hood = new Mesh(new CylinderGeometry(sH * scale * 1.15, sH * scale * 1.15, 0.12, 24, 1, true, -Math.PI / 2, Math.PI), this.mats.matte);
-    hood.rotation.x = -Math.PI / 2; // open half-cylinder arching upward
-    hood.scale.set(1.05, 1, 0.35);
-    hood.position.set(0, dashTop - 0.002, -D - 0.06);
-    this.frame.add(hood);
-
-    // Switch banks and indicator LEDs along the lower dashboard.
-    const count = 26;
-    const switchGeo = new CylinderGeometry(hh * 0.008, hh * 0.008, hh * 0.05, 6);
-    switchGeo.rotateX(Math.PI / 2 - 0.4);
-    this.switches = new InstancedMesh(switchGeo, this.mats.trim, count);
-    const ledGeo = new BoxGeometry(hh * 0.018, hh * 0.01, 0.004);
-    this.leds = new InstancedMesh(ledGeo, new MeshBasicMaterial({ color: '#ffffff' }), count);
-    const rowY = dashTop - dashH * 0.82;
-    for (let i = 0; i < count; i++) {
-      const side = i < count / 2 ? -1 : 1;
-      const j = i % (count / 2);
-      const sx = side * (hw * 0.55 + j * hw * 0.028) * Math.min(1, scale * 1.1);
-      tmpM.makeTranslation(sx, rowY, -D + 0.02);
-      this.switches.setMatrixAt(i, tmpM);
-      tmpM.makeTranslation(sx, rowY + hh * 0.045, -D + 0.01);
-      this.leds.setMatrixAt(i, tmpM);
-      this.leds.setColorAt(i, tmpC.set(i % 5 === 0 ? '#ff3b3b' : i % 3 === 0 ? '#5cf2ff' : '#ffc857'));
-    }
-    this.frame.add(this.switches, this.leds);
-
-    // Glass pane covering the whole view, just beyond the frame.
-    const G = 1.3;
-    const glass = new Mesh(new PlaneGeometry(hw * 2.2 * G, hh * 2.2 * G), this.glassMat);
-    glass.position.set(0, 0, -D * G);
-    glass.renderOrder = 10;
-    this.frame.add(glass);
-
-    this.cabinLight.position.set(0, hh * 0.2, -0.05);
-    this.alarmLight.position.set(-hw * 0.6, hh * 0.7, -0.35);
-    this.shieldLight.position.set(0, 0, -0.5);
-  }
-
-  setVisible(v) { this.root.visible = v; }
-
-  crack() {
-    const c = this.glassUniforms.uCracks.value;
-    const slot = this.cracks.length < MAX_CRACKS ? this.cracks.length : Math.floor(Math.random() * MAX_CRACKS);
-    c[slot].set((Math.random() - 0.5) * 1.4, Math.random() * 0.9 - 0.15, 0.7 + Math.random() * 0.3);
-    if (this.cracks.length < MAX_CRACKS) this.cracks.push(slot);
-    this.glassUniforms.uFlash.value = 0.6;
-  }
-
-  repair() {
-    for (const c of this.glassUniforms.uCracks.value) c.set(0, 0, 0);
-    this.cracks.length = 0;
-  }
-
-  // s: { dt, time, heat, energy, speed, radii, zone, sunlight, boosting, shield,
-  //      storm, stormWarn, items, probe, target, accel, combo, score, cells, bend }
-  update(s) {
-    const u = this.glassUniforms;
-    u.uTime.value = s.time;
-    u.uHeat.value = s.heat / 100;
-    u.uShield.value = damp(u.uShield.value, s.shield ? 1 : 0, 8, s.dt);
-    u.uFlash.value = damp(u.uFlash.value, 0, 4, s.dt);
-    // Flight-path marker: where the probe is steering, relative to the nose.
-    const { hh, hw } = this.dims;
-    u.uMarker.value.set(
-      clamp((s.target[0] - s.probe.x) * 0.09 / (hw / hh), -0.8, 0.8),
-      clamp((s.target[1] - s.probe.y) * 0.09 - 0.02, -0.5, 0.6),
-    );
-
-    // Cabin sways against acceleration.
-    this.lag.x = damp(this.lag.x, clamp(-s.accel[0] * 0.0012, -0.02, 0.02), 6, s.dt);
-    this.lag.y = damp(this.lag.y, clamp(-s.accel[1] * 0.0012, -0.02, 0.02), 6, s.dt);
-    this.frame.position.set(this.lag.x, this.lag.y, 0);
-
-    const critical = s.heat > 78;
-    const blink = Math.sin(s.time * 12) > 0;
-    this.alarmLight.intensity = critical || s.stormWarn ? (blink ? 1.1 : 0.1) : 0;
-    this.shieldLight.intensity = u.uShield.value * 2.2;
-    this.cabinLight.color.set(s.boosting ? '#ffd7a0' : '#ffb27a');
-    this.mats.led.emissive.set(critical ? (blink ? '#ff2a1a' : '#401008') : s.shield ? '#5cf2ff' : '#ff7a2e');
-
-    // Indicator LEDs flicker through a slow pseudo-random pattern.
-    if (this.leds && Math.floor(s.time * 6) !== this.ledTick) {
-      this.ledTick = Math.floor(s.time * 6);
-      for (let i = 0; i < this.leds.count; i++) {
-        const on = Math.sin(i * 12.9898 + this.ledTick * 0.7) > -0.2;
-        tmpC.set(i % 5 === 0 ? (critical ? '#ff3b3b' : '#401010') : i % 3 === 0 ? '#5cf2ff' : '#ffc857');
-        if (!on) tmpC.multiplyScalar(0.12);
-        this.leds.setColorAt(i, tmpC);
+      };
+      plate(-236, 20, 472, 300, '#69635b');
+      for (const s of [-1, 1]) {
+        plate(s < 0 ? -462 : 244, 20, 218, 300, '#645e57');
+        plate(s < 0 ? -712 : 470, 20, 242, 300, '#6b655d');
+        plate(s < 0 ? -912 : 720, 20, 192, 300, '#5f5a53');
       }
-      this.leds.instanceColor.needsUpdate = true;
-    }
-
-    this.historyIn -= s.dt;
-    if (this.historyIn <= 0) {
-      this.historyIn = 0.25;
-      this.history.push(s.heat);
-      this.history.shift();
-    }
-
-    this.redrawIn -= s.dt;
-    if (this.redrawIn <= 0) {
-      this.redrawIn = 1 / 15;
-      this.drawRadar(s);
-      this.drawTelemetry(s);
-      this.drawSystems(s);
-    }
-  }
-
-  frameScreen(ctx, w, h, title, accent = '#ffc857') {
-    ctx.fillStyle = '#080405';
-    ctx.fillRect(0, 0, w, h);
-    const g = ctx.createRadialGradient(w / 2, h / 2, 10, w / 2, h / 2, w * 0.7);
-    g.addColorStop(0, 'rgba(255,120,40,0.08)');
-    g.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, w, h);
-    ctx.font = `500 15px ${MONO}`;
-    ctx.fillStyle = accent;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    ctx.fillText(title, 14, 12);
-  }
-
-  scanlines(ctx, w, h) {
-    ctx.fillStyle = 'rgba(0,0,0,0.18)';
-    for (let y = 0; y < h; y += 3) ctx.fillRect(0, y, w, 1);
-  }
-
-  drawRadar(s) {
-    const { ctx, tex, canvas } = this.screens.radar;
-    const w = canvas.width, h = canvas.height;
-    this.frameScreen(ctx, w, h, 'RADAR · 170 u');
-    drawRadar(ctx, w / 2, h / 2 + 12, w * 0.4, s.items, s.probe, s.time, { background: 'rgba(20,8,6,0.9)' });
-    this.scanlines(ctx, w, h);
-    tex.needsUpdate = true;
-  }
-
-  drawTelemetry(s) {
-    const { ctx, tex, canvas } = this.screens.tele;
-    const w = canvas.width, h = canvas.height;
-    this.frameScreen(ctx, w, h, `TELEMETRIA · ${ZONES[s.zone].name.toUpperCase()}`);
-    const nf = (v, d) => v.toLocaleString('pt-BR', { minimumFractionDigits: d, maximumFractionDigits: d });
-
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-    ctx.fillStyle = '#f7ebdb';
-    ctx.font = `800 92px ${DISPLAY}`;
-    ctx.fillText(nf(s.radii, 2), 14, 128);
-    const wR = ctx.measureText(nf(s.radii, 2)).width;
-    ctx.font = `400 22px ${MONO}`;
-    ctx.fillStyle = '#c6a893';
-    ctx.fillText('R☉', 22 + wR, 126);
-
-    ctx.textAlign = 'right';
-    ctx.fillStyle = s.boosting ? '#ffc857' : '#f7ebdb';
-    ctx.font = `800 64px ${DISPLAY}`;
-    ctx.fillText(nf(s.speed * PACE.kmPerUnit, 0), w - 80, 112);
-    ctx.font = `400 18px ${MONO}`;
-    ctx.fillStyle = '#c6a893';
-    ctx.fillText('km/s', w - 16, 110);
-    ctx.fillText(`luz ${nf(s.sunlight, 0)}× Terra`, w - 16, 142);
-
-    // Heat and energy bars.
-    const bar = (y, label, v, col, text) => {
-      ctx.textAlign = 'left';
-      ctx.font = `500 15px ${MONO}`;
-      ctx.fillStyle = '#c6a893';
-      ctx.fillText(label, 14, y - 8);
-      ctx.textAlign = 'right';
-      ctx.fillStyle = col;
-      ctx.fillText(text, w - 14, y - 8);
-      ctx.fillStyle = 'rgba(247,235,219,0.1)';
-      ctx.fillRect(14, y, w - 28, 14);
-      ctx.fillStyle = col;
-      ctx.fillRect(14, y, (w - 28) * clamp(v / 100, 0, 1), 14);
-      for (let i = 1; i < 10; i++) { ctx.fillStyle = '#080405'; ctx.fillRect(14 + ((w - 28) * i) / 10, y, 2, 14); }
+      g.fillStyle = 'rgba(242,234,220,0.82)';
+      g.textAlign = 'center';
+      g.font = '600 9px "IBM Plex Mono", monospace';
+      const label = (t, x, y) => g.fillText(t, x, y);
+      label('CALOR', -171, 35); label('ENERGIA', 171, 35);
+      ['BOMBA A', 'BOMBA B', 'CABINE', 'GIRO', 'LASTRO'].forEach((t, i) => label(t, -688 + i * 45 + 5, 46));
+      ['O₂', 'CO₂', 'LUZ', 'RÁDIO', 'TRAVA'].forEach((t, i) => label(t, 499 + i * 45 + 5, 46));
+      label('RESFRIAMENTO', -591, 136); label('COMUNICAÇÃO', 591, 136);
+      g.strokeStyle = 'rgba(242,234,220,0.4)'; g.lineWidth = 1;
+      for (const s of [-1, 1]) { g.beginPath(); g.moveTo(s * 591 - 100, 122); g.lineTo(s * 591 + 100, 122); g.stroke(); }
+      // Hazard stripes around the canopy release.
+      for (const s of [-1, 1]) {
+        g.save(); g.beginPath(); g.rect(s * 816 - 62, 40, 124, 12); g.clip();
+        g.fillStyle = '#e2571a'; g.fillRect(s * 816 - 62, 40, 124, 12); g.fillStyle = '#171512';
+        for (let x = -80; x < 80; x += 16) { g.beginPath(); g.moveTo(s * 816 + x, 52); g.lineTo(s * 816 + x + 8, 52); g.lineTo(s * 816 + x + 16, 40); g.lineTo(s * 816 + x + 8, 40); g.fill(); }
+        g.restore();
+        label(s < 0 ? 'EJEÇÃO' : 'CANOPI', s * 816, 66);
+      }
+      // Soft wear along the edges.
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      const sh = g.createLinearGradient(0, 0, 0, h * 0.22);
+      sh.addColorStop(0, 'rgba(0,0,0,0.75)'); sh.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = sh; g.fillRect(0, 0, w, h * 0.22);
     };
-    const shieldC = HEAT.shieldMinC + (HEAT.shieldMaxC - HEAT.shieldMinC) * (s.heat / 100);
-    const hot = s.heat > 78;
-    bar(200, 'ESCUDO TÉRMICO', s.heat, hot && Math.sin(s.time * 12) > 0 ? '#ff3b3b' : '#ff6a1a', `${nf(shieldC, 0)} °C`);
-    bar(252, 'ENERGIA', s.energy, '#b58cff', `${nf(s.energy, 0)}%`);
+    const tex = canvasTexture(W, H, paint);
+    document.fonts?.ready.then(() => { const g = tex.image.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); paint(g, W, H); tex.needsUpdate = true; });
 
-    // Curvature ahead: arrow toward where the corridor bends.
-    const bx = s.bend.x * 4000, by = s.bend.y * 4000;
-    const ax = w / 2 + 20, ay = 300;
-    ctx.strokeStyle = 'rgba(255,200,87,0.8)';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(ax, ay);
-    ctx.lineTo(ax + clamp(bx, -1, 1) * 40, ay - clamp(by, -1, 1) * 12);
-    ctx.stroke();
-    ctx.textAlign = 'left';
-    ctx.font = `500 14px ${MONO}`;
-    ctx.fillStyle = '#8a6d5e';
-    ctx.fillText('CURVA', 14, 306);
-    ctx.textAlign = 'right';
-    ctx.fillText(`×${s.combo} · ${nf(s.score, 0)} pts`, w - 14, 306);
-    this.scanlines(ctx, w, h);
-    tex.needsUpdate = true;
+    const strip = (fn, nu, nv, uvs = (u, v) => [u, 1 - v]) => {
+      const pos = [], uv = [], idx = [];
+      for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) {
+        const p = fn(i / nu, j / nv);
+        pos.push(p.x, p.y, p.z); uv.push(...uvs(i / nu, j / nv));
+        if (i < nu && j < nv) { const a = j * (nu + 1) + i, b = a + nu + 1; idx.push(a, b, a + 1, b, b + 1, a + 1); }
+      }
+      const g = new BufferGeometry();
+      g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
+      g.setAttribute('uv', new BufferAttribute(new Float32Array(uv), 2));
+      g.setIndex(idx); g.computeVertexNormals();
+      return g;
+    };
+    this.add(strip((u, v) => surface((u * 2 - 1) * HALF, v * DEPTH), 48, 4),
+      new MeshStandardMaterial({ map: tex, roughness: 0.62, metalness: 0.12 }), { cast: false });
+
+    // Padded glare shield. Its far side drops away behind the lip, so it costs
+    // almost none of the view.
+    const hood = (u, v) => {
+      const p = surface((u * 2 - 1) * HALF * 1.02, 0), r = 0.019;
+      if (v < 0.4) { const f = v / 0.4; return new Vector3(p.x * lerp(1.14, 1, f), p.y + r + 0.004 - (1 - f) * 0.1, p.z - 0.32 * (1 - f) - 0.01); }
+      const roll = ((v - 0.4) / 0.6) * Math.PI * 1.05;
+      return new Vector3(p.x, p.y + 0.004 + Math.cos(roll) * r, p.z - 0.01 + Math.sin(roll) * r);
+    };
+    this.add(strip(hood, 56, 24, (u, v) => [u * 6, v * 2]), this.mats.leather);
+    // Stitching along the lip.
+    const stitch = new CapsuleGeometry(0.0009, 0.006, 2, 5);
+    stitch.rotateZ(Math.PI / 2);
+    const N = 118, seams = new InstancedMesh(stitch, new MeshStandardMaterial({ color: '#e2571a', roughness: 0.8 }), N);
+    for (let i = 0; i < N; i++) {
+      const x = ((i + 0.5) / N * 2 - 1) * HALF;
+      const p = surface(x, 0), q = surface(x + 4, 0).sub(p).normalize();
+      const m = new Matrix4().makeRotationFromQuaternion(new Quaternion().setFromUnitVectors(new Vector3(1, 0, 0), q));
+      m.setPosition(p.x, p.y + 0.0225, p.z - 0.012);
+      seams.setMatrixAt(i, m);
+    }
+    this.cabin.add(seams);
   }
 
-  drawSystems(s) {
-    const { ctx, tex, canvas } = this.screens.sys;
-    const w = canvas.width, h = canvas.height;
-    this.frameScreen(ctx, w, h, 'SISTEMAS');
-
-    // Shield temperature history (last 20 s).
-    const gx = 14, gy = 44, gw = w - 28, gh = 110;
-    ctx.strokeStyle = 'rgba(247,235,219,0.12)';
-    ctx.lineWidth = 1;
-    for (let i = 0; i <= 4; i++) { ctx.beginPath(); ctx.moveTo(gx, gy + (gh * i) / 4); ctx.lineTo(gx + gw, gy + (gh * i) / 4); ctx.stroke(); }
-    ctx.fillStyle = 'rgba(255,59,59,0.12)';
-    ctx.fillRect(gx, gy, gw, gh * 0.22);
-    const grad = ctx.createLinearGradient(0, gy, 0, gy + gh);
-    grad.addColorStop(0, '#fff4dc');
-    grad.addColorStop(0.3, '#ffc857');
-    grad.addColorStop(1, '#a3170e');
-    ctx.strokeStyle = grad;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    this.history.forEach((v, i) => {
-      const px = gx + (gw * i) / (this.history.length - 1);
-      const py = gy + gh - (gh * clamp(v, 0, 100)) / 100;
-      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  // The canopy: a slim window frame hugging the edges of the view, rebuilt for
+  // each aspect ratio. Everything outside the window is solid cabin lining.
+  buildFrame(aspect) {
+    this.hoop?.removeFromParent();
+    this.hoop?.traverse((o) => o.geometry?.dispose());
+    const g = (this.hoop = new Group());
+    const th = Math.tan((FOV * Math.PI) / 360), Z = -0.98;
+    const hw = -Z * th * aspect * 0.972, hh = -Z * th * 0.962;
+    const N = 72, n = aspect > 1 ? 5 : 7, from = -0.62, to = Math.PI + 0.62;
+    // Window outline: k scales it, d moves it toward the pilot.
+    const edge = (i, k = 1, d = 0) => {
+      const a = lerp(from, to, i / N), c = Math.cos(a), s = Math.sin(a);
+      return new Vector3(Math.sign(c) * Math.abs(c) ** (2 / n) * hw * k, Math.sign(s) * Math.abs(s) ** (2 / n) * hh * k, Z + d);
+    };
+    const curve = (k, d) => new CatmullRomCurve3(Array.from({ length: N + 1 }, (_, i) => edge(i, k, d)), false, 'centripetal');
+    const pos = [], uv = [], idx = [];
+    const rows = [[1, -0.012], [1.012, 0.006], [1.05, 0.012], [1.3, 0.05], [1.7, 0.4]];
+    rows.forEach(([k, d], j) => {
+      for (let i = 0; i <= N; i++) {
+        const p = edge(i, k, d);
+        pos.push(p.x, p.y, p.z); uv.push(i / 9, j * 0.6);
+        if (i < N && j < rows.length - 1) { const a = j * (N + 1) + i, b = a + N + 1; idx.push(a, a + 1, b, a + 1, b + 1, b); }
+      }
     });
-    ctx.stroke();
-    ctx.font = `400 13px ${MONO}`;
-    ctx.fillStyle = '#8a6d5e';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    ctx.fillText('TEMP. DO ESCUDO · 20 s', gx, gy + gh + 6);
+    const lining = new BufferGeometry();
+    lining.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
+    lining.setAttribute('uv', new BufferAttribute(new Float32Array(uv), 2));
+    lining.setIndex(idx); lining.computeVertexNormals();
+    this.add(lining, this.mats.lining, { parent: g });
+    this.add(new TubeGeometry(curve(1.004, 0.004), 200, 0.0062, 8), this.mats.frame, { parent: g });
+    // A light strip around the window mirrors the ship's state, so the pilot
+    // can feel heat, shield and impacts without looking away.
+    this.add(new TubeGeometry(curve(1.026, 0.016), 200, 0.0019, 5), this.strip, { parent: g, cast: false, receive: false });
+    const rivets = [];
+    for (let i = 4; i < N; i += 4) { const p = edge(i, 1.052, 0.0135), r = new SphereGeometry(0.0034, 6, 5); r.translate(p.x, p.y, p.z); rivets.push(r); }
+    this.add(merge(rivets), this.mats.steel, { parent: g, cast: false });
+    this.cabin.add(g);
+  }
 
-    // Status list.
-    const lines = [];
-    const blink = Math.sin(s.time * 10) > 0;
-    if (s.heat > 78) lines.push(['ALERTA TÉRMICO', '#ff3b3b', blink]);
-    if (s.stormWarn || s.storm) lines.push(['EJEÇÃO CORONAL', '#ff6ad5', blink]);
-    if (s.shield) lines.push(['ESCUDO MAG. ATIVO', '#5cf2ff', true]);
-    if (s.boosting) lines.push(['IMPULSO', '#ffc857', true]);
-    if (this.cracks.length) lines.push([`VIDRO · ${this.cracks.length} TRINCA${this.cracks.length > 1 ? 'S' : ''}`, '#f7ebdb', true]);
-    if (!lines.length) lines.push(['SISTEMAS NOMINAIS', '#8fd18a', true]);
-    ctx.font = `600 17px ${MONO}`;
-    lines.slice(0, 4).forEach(([t, c, on], i) => {
-      ctx.fillStyle = on ? c : 'rgba(247,235,219,0.2)';
-      ctx.fillText(`▸ ${t}`, 14, 188 + i * 28);
+  // --- instruments ----------------------------------------------------------------
+
+  buildInstruments() {
+    const bezels = [], place = (geo, x, y, lift = 0, spin = 0) => { geo.applyMatrix4(frame(x, y, lift, spin)); return geo; };
+    this.screens = [
+      new CenterScreen(), new SystemsScreen(), new NavScreen(),
+    ];
+    const spots = [[0, 98, 204, 146], [-336, 96, 184, 138], [336, 96, 184, 138]];
+    this.screens.forEach((s, i) => {
+      const [x, y, w, h] = spots[i];
+      bezels.push(place(new RoundedBoxGeometry((w + 18) * MM, (h + 18) * MM, 0.016, 3, 0.006), x, y, 1));
+      const tex = new CanvasTexture(s.canvas);
+      tex.colorSpace = SRGBColorSpace;
+      tex.anisotropy = 8;
+      s.texture = tex;
+      const quad = this.add(place(new PlaneGeometry(w * MM, h * MM), x, y, 9.6), new MeshBasicMaterial({ map: tex, toneMapped: false }), { cast: false, receive: false });
+      s.mesh = quad;
     });
-    this.scanlines(ctx, w, h);
-    tex.needsUpdate = true;
+
+    // Two real dials flank the scope, so heat and energy read at a glance.
+    this.dials = [-171, 171].map((x, i) => {
+      const y = 90, r = 47;
+      const ring = new TorusGeometry(r * MM, 0.0048, 10, 40);
+      bezels.push(place(ring, x, y, 5));
+      const face = canvasTexture(256, 256, (g, w) => paintDial(g, w, i));
+      document.fonts?.ready.then(() => { paintDial(face.image.getContext('2d'), 256, i); face.needsUpdate = true; });
+      this.add(place(new CircleGeometry(r * MM, 40), x, y, 2.5), new MeshBasicMaterial({ map: face, toneMapped: false }), { cast: false, receive: false });
+      const pivot = new Group();
+      pivot.applyMatrix4(frame(x, y, 5));
+      const needle = new BoxGeometry(0.0022, 0.040, 0.0012);
+      needle.translate(0, 0.0135, 0);
+      const hub = new CylinderGeometry(0.0055, 0.0055, 0.003, 16);
+      hub.rotateX(Math.PI / 2);
+      const n = new Mesh(merge([needle, hub]), new MeshBasicMaterial({ color: '#ff6a2a', toneMapped: false }));
+      pivot.add(n);
+      this.cabin.add(pivot);
+      return { needle: n, value: 0, vel: 0 };
+    });
+    this.add(merge(bezels), this.mats.dark);
+
+    // Annunciator lights in a row above the scope.
+    this.lampNames = ['CALOR', 'IMPACTO', 'ESCUDO', 'PULSO', 'EVENTO', 'ENLACE'];
+    this.lampState = this.lampNames.map(() => null);
+    this.lampCanvas = document.createElement('canvas');
+    this.lampCanvas.width = 768; this.lampCanvas.height = 48;
+    this.lampTex = new CanvasTexture(this.lampCanvas);
+    this.lampTex.colorSpace = SRGBColorSpace;
+    this.lampTex.anisotropy = 8;
+    const lip = surface(0, 0), tilt = new Matrix4().makeRotationX(-0.32);
+    const onLip = (geo, z) => geo.translate(0, 0, z).applyMatrix4(tilt).translate(lip.x, lip.y + 0.0035, lip.z + 0.0095);
+    this.add(onLip(new RoundedBoxGeometry(0.318, 0.023, 0.014, 3, 0.005), 0), this.mats.dark);
+    this.add(onLip(new PlaneGeometry(0.304, 0.0165), 0.0075), new MeshBasicMaterial({ map: this.lampTex, toneMapped: false }), { cast: false, receive: false });
+
+    // Backlit keys: a grid on each side bank and a row under each screen.
+    const keys = [];
+    for (const s of [-1, 1]) {
+      for (let r = 0; r < 3; r++) for (let c = 0; c < 5; c++) keys.push([s * 591 + (c - 2) * 38, 158 + r * 27, 28, 17]);
+      for (let c = 0; c < 5; c++) keys.push([s * 336 + (c - 2) * 35, 189, 25, 11]);
+      for (let c = 0; c < 3; c++) keys.push([s * 171 + (c - 1) * 31, 156, 23, 12]);
+    }
+    for (let c = 0; c < 6; c++) keys.push([(c - 2.5) * 33, 195, 25, 11]);
+    const cap = new RoundedBoxGeometry(1, 1, 1, 2, 0.12);
+    this.keys = new InstancedMesh(cap, new MeshStandardMaterial({ color: '#2b2829', roughness: 0.55, metalness: 0.1 }), keys.length);
+    this.legends = new InstancedMesh(new PlaneGeometry(1, 1), new MeshBasicMaterial({ toneMapped: false }), keys.length);
+    this.keyBase = [];
+    const palette = ['#ffcf87', '#7fdcff', '#ff7a48', '#8dffc0', '#fff0da'];
+    keys.forEach(([x, y, w, h], i) => {
+      this.keys.setMatrixAt(i, frame(x, y, 4).multiply(new Matrix4().makeScale(w * MM, h * MM, 0.009)));
+      this.legends.setMatrixAt(i, frame(x, y, 8.9).multiply(new Matrix4().makeScale(w * MM * 0.62, 0.0022, 1)));
+      const c = new Color(palette[(i * 7) % 5]).multiplyScalar((i * 13) % 4 === 0 ? 0.95 : 0.32);
+      this.keyBase.push(c);
+      this.legends.setColorAt(i, c);
+    });
+    this.keys.receiveShadow = true;
+    this.cabin.add(this.keys, this.legends);
+
+    // Toggle switches under their printed names.
+    const stems = [], bases = [];
+    this.toggles = 0;
+    for (const s of [-1, 1]) for (let i = 0; i < 5; i++) {
+      const x = s < 0 ? -683 + i * 45 : 504 + i * 45, up = (i * 3 + (s > 0 ? 1 : 0)) % 4 !== 0;
+      bases.push(place(new CylinderGeometry(0.0085, 0.0095, 0.005, 12).rotateX(Math.PI / 2), x, 78, 2));
+      const stem = new CapsuleGeometry(0.0032, 0.017, 3, 8);
+      stem.translate(0, 0.011, 0);
+      stem.rotateX(Math.PI / 2 - (up ? 0.55 : -0.55));
+      stems.push(place(stem, x, 78, 3));
+    }
+    this.add(merge(bases), this.mats.dark);
+    this.add(merge(stems), this.mats.steel);
+
+    // Rotary knobs beside the canopy release.
+    const knobs = [], marks = [];
+    for (const s of [-1, 1]) for (let i = 0; i < 4; i++) {
+      const x = s * 816 + (i % 2 ? 32 : -32), y = 110 + Math.floor(i / 2) * 66;
+      const k = new CylinderGeometry(0.016, 0.0185, 0.018, 24); k.rotateX(Math.PI / 2);
+      knobs.push(place(k, x, y, 9));
+      const mk = new BoxGeometry(0.0024, 0.013, 0.0012); mk.translate(0, 0.0075, 0);
+      marks.push(place(mk, x, y, 18.6, (i * 2.1 + s) % 3 - 1.4));
+    }
+    this.add(merge(knobs), this.mats.rubber);
+    this.add(merge(marks), new MeshBasicMaterial({ color: '#efe6d6' }), { cast: false });
+  }
+
+  // --- hands on the controls ------------------------------------------------------
+
+  // A pressurised glove closed around a vertical grip at the origin.
+  hand() {
+    const soft = [], pads = [];
+    const R = 0.0185 + 0.010;
+    const wrap = (y, from, to, r, tilt = 0) => {
+      const pts = [];
+      for (let i = 0; i <= 10; i++) { const a = lerp(from, to, i / 10); pts.push(new Vector3(Math.cos(a) * R, y + tilt * (i / 10), -Math.sin(a) * R)); }
+      return new CatmullRomCurve3(pts);
+    };
+    // Four fingers close from the palm (right) around the front to the left.
+    for (let f = 0; f < 4; f++) {
+      const y = 0.032 - f * 0.0205, r = 0.0112 - f * 0.0005;
+      const c = wrap(y, -0.35, 3.35 - f * 0.08, r, -0.002);
+      soft.push(new TubeGeometry(c, 22, r, 9));
+      for (const t of [0.06, 0.42, 0.74]) { const p = c.getPoint(t); const j = new SphereGeometry(r * 1.14, 10, 8); j.translate(p.x, p.y, p.z); soft.push(j); }
+      const tip = c.getPoint(1), cap = new SphereGeometry(r * 1.06, 10, 8); cap.translate(tip.x, tip.y, tip.z); pads.push(cap);
+    }
+    // Back of the hand, thumb over the top, wrist and cuff.
+    const back = new SphereGeometry(1, 20, 14); back.scale(0.024, 0.045, 0.036); back.rotateY(-0.35); back.translate(0.041, 0.002, 0.018); soft.push(back);
+    const heel = new SphereGeometry(1, 16, 12); heel.scale(0.026, 0.036, 0.036); heel.translate(0.036, -0.012, 0.042); soft.push(heel);
+    const th = new CatmullRomCurve3([new Vector3(0.034, 0.024, 0.03), new Vector3(0.018, 0.045, 0.03), new Vector3(-0.004, 0.056, 0.018), new Vector3(-0.012, 0.058, 0.0)]);
+    soft.push(new TubeGeometry(th, 16, 0.0122, 10));
+    for (const t of [0.05, 0.5]) { const p = th.getPoint(t); const j = new SphereGeometry(0.0138, 10, 8); j.translate(p.x, p.y, p.z); soft.push(j); }
+    const tip = th.getPoint(1), tc = new SphereGeometry(0.0128, 12, 10); tc.translate(tip.x, tip.y, tip.z); pads.push(tc);
+    const armDir = new Vector3(0.10, -0.32, 1).normalize(), at = new Vector3(0.04, -0.018, 0.062);
+    const q = new Quaternion().setFromUnitVectors(new Vector3(0, 1, 0), armDir);
+    const along = (geo, d) => { geo.applyQuaternion(q); const p = at.clone().addScaledVector(armDir, d); geo.translate(p.x, p.y, p.z); return geo; };
+    soft.push(along(new CylinderGeometry(0.036, 0.031, 0.05, 20, 1), 0.012));
+    const ring = along(new CylinderGeometry(0.0395, 0.0395, 0.014, 28), 0.044);
+    const sleeve = [];
+    for (let i = 0; i < 7; i++) { const t = new TorusGeometry(0.040 + (i % 2) * 0.0025, 0.0085, 8, 22); t.rotateX(Math.PI / 2); sleeve.push(along(t, 0.062 + i * 0.0135)); }
+    return { soft: merge(soft), pads: merge(pads), ring, sleeve: merge(sleeve) };
+  }
+
+  buildControls() {
+    const parts = this.hand();
+    const suit = new MeshStandardMaterial({ color: '#d85a1c', roughness: 0.9, bumpMap: this.mats.glove.bumpMap, bumpScale: 0.6 });
+    const hand = () => {
+      const g = new Group();
+      this.add(parts.soft, this.mats.glove, { parent: g });
+      this.add(parts.pads, this.mats.rubber, { parent: g });
+      this.add(parts.ring, this.mats.steel, { parent: g });
+      this.add(parts.sleeve, suit, { parent: g });
+      return g;
+    };
+    // Sidestick, right.
+    const st = (this.stickRig = new Group());
+    const grip = [new CapsuleGeometry(0.0185, 0.082, 6, 16)];
+    const head = new RoundedBoxGeometry(0.044, 0.026, 0.05, 3, 0.009); head.translate(0, 0.062, -0.006); grip.push(head);
+    const boot = new CylinderGeometry(0.024, 0.045, 0.05, 20); boot.translate(0, -0.082, 0);
+    this.add(merge(grip), this.mats.rubber, { parent: st });
+    this.add(boot, this.mats.leather, { parent: st });
+    const btn = new CylinderGeometry(0.006, 0.006, 0.006, 16); btn.translate(0.011, 0.077, -0.012);
+    this.add(btn, this.mats.orange, { parent: st });
+    this.stickHand = hand();
+    st.add(this.stickHand);
+    st.position.set(0.405, -0.27, -0.5);
+    st.rotation.y = -0.2;
+    this.cabin.add(st);
+
+    // Throttle, left: a crossbar on two arms.
+    const tl = (this.throttleRig = new Group());
+    const bar = [new CapsuleGeometry(0.0175, 0.082, 6, 16)];
+    const arm = new RoundedBoxGeometry(0.018, 0.022, 0.12, 2, 0.005); arm.rotateX(-0.2); arm.translate(0, -0.05, 0.05); bar.push(arm);
+    this.add(merge(bar), this.mats.rubber, { parent: tl });
+    const lh = hand();
+    lh.scale.x = -1;
+    tl.add(lh);
+    tl.rotation.set(0.15, 0.25, 0.55);
+    tl.position.set(-0.405, -0.278, -0.5);
+    this.cabin.add(tl);
+
+    // Side consoles under both arms.
+    for (const s of [-1, 1]) {
+      const c = new RoundedBoxGeometry(0.2, 0.06, 0.5, 3, 0.014);
+      c.translate(s * 0.4, -0.395, -0.42);
+      this.add(c, this.mats.leather);
+    }
+  }
+
+  // Small things a pilot would bring along.
+  buildTrinkets() {
+    // A photo of Earth tucked by the right screen.
+    const photo = canvasTexture(256, 300, (g, w, h) => {
+      g.fillStyle = '#efe9dc'; g.fillRect(0, 0, w, h);
+      g.fillStyle = '#05070d'; g.fillRect(16, 16, w - 32, h - 76);
+      const x = w / 2, y = 128, r = 88;
+      g.save(); g.beginPath(); g.arc(x, y, r, 0, TAU); g.clip();
+      const sea = g.createRadialGradient(x - 34, y - 34, 10, x, y, r * 1.1);
+      sea.addColorStop(0, '#8fd0ff'); sea.addColorStop(0.5, '#2f7fe6'); sea.addColorStop(1, '#0d2f7a');
+      g.fillStyle = sea; g.fillRect(0, 0, w, h);
+      g.fillStyle = '#6fa35a';
+      for (const [px, py, rw, rh, a] of [[-6, 26, 24, 40, 0.35], [-32, -38, 38, 24, -0.4], [58, 4, 16, 34, 0.2]]) { g.beginPath(); g.ellipse(x + px, y + py, rw, rh, a, 0, TAU); g.fill(); }
+      g.strokeStyle = 'rgba(255,255,255,0.92)'; g.lineCap = 'round';
+      for (const [x0, y0, x1, y1, lw] of [[-70, -50, 10, -62, 9], [-84, -6, -20, 8, 11], [10, -14, 80, -30, 8], [-40, 58, 40, 66, 12], [20, 34, 78, 22, 7]]) { g.lineWidth = lw; g.beginPath(); g.moveTo(x + x0, y + y0); g.quadraticCurveTo(x + (x0 + x1) / 2, y + y0 + 16, x + x1, y + y1); g.stroke(); }
+      const night = g.createLinearGradient(x - 10, y - 20, x + r, y + r);
+      night.addColorStop(0.35, 'rgba(2,4,14,0)'); night.addColorStop(1, 'rgba(2,4,14,0.9)');
+      g.fillStyle = night; g.fillRect(0, 0, w, h); g.restore();
+      g.fillStyle = '#2b2723'; g.font = 'italic 600 26px "Instrument Sans", sans-serif'; g.textAlign = 'center'; g.fillText('volta logo', w / 2, h - 24);
+    });
+    const ph = new PlaneGeometry(0.052, 0.061);
+    ph.applyMatrix4(frame(-497, 34, 9, 0.09));
+    const m = this.add(ph, new MeshStandardMaterial({ map: photo, roughness: 0.5, side: DoubleSide }), { cast: false });
+    m.position.set(0, 0.012, 0.006);
+
+    // A sun medallion hanging from the hoop, free to swing.
+    this.charm = new Group();
+    const cord = new CylinderGeometry(0.0007, 0.0007, 0.1, 5); cord.translate(0, -0.05, 0);
+    this.add(cord, this.mats.rubber, { parent: this.charm, cast: false });
+    const disc = [new CylinderGeometry(0.0145, 0.0145, 0.003, 32).rotateX(Math.PI / 2), new TorusGeometry(0.0145, 0.0014, 8, 32)];
+    for (let i = 0; i < 12; i++) { const ray = new CylinderGeometry(0, 0.0032, i % 2 ? 0.008 : 0.012, 4); ray.scale(1, 1, 0.5); ray.translate(0, i % 2 ? 0.0205 : 0.0225, 0); ray.rotateZ((i / 12) * TAU); disc.push(ray); }
+    const sun = merge(disc); sun.translate(0, -0.125, 0);
+    this.add(sun, this.mats.gold, { parent: this.charm });
+    this.swing = { x: 0, z: 0, vx: 0, vz: 0 };
+    this.cabin.add(this.charm);
+  }
+
+  // Hairline cracks near the edge of the glass; each heals after a while.
+  buildCracks() {
+    this.crackCanvas = document.createElement('canvas');
+    this.crackCanvas.width = 1024; this.crackCanvas.height = 576;
+    this.crackTex = new CanvasTexture(this.crackCanvas);
+    this.crackTex.colorSpace = SRGBColorSpace;
+    this.cracks = [];
+    this.crackMesh = new Mesh(new PlaneGeometry(1, 1), new MeshBasicMaterial({ map: this.crackTex, transparent: true, depthWrite: false, toneMapped: false }));
+    this.crackMesh.position.z = -1.05;
+    this.crackMesh.visible = false;
+    this.cabin.add(this.crackMesh);
+  }
+
+  crack(side) {
+    const a = side + (Math.random() - 0.5) * 0.7;
+    const x = 0.5 + Math.cos(a) * 0.47, y = 0.5 - Math.sin(a) * 0.44;
+    const arms = [];
+    for (let i = 0; i < 8; i++) {
+      let ang = (i / 8) * TAU + Math.random() * 0.5, px = x * 1024, py = y * 576;
+      const pts = [[px, py]], n = 3 + ((Math.random() * 4) | 0);
+      for (let k = 0; k < n; k++) { ang += (Math.random() - 0.5) * 0.7; const l = 14 + Math.random() * 34; px += Math.cos(ang) * l; py += Math.sin(ang) * l; pts.push([px, py]); }
+      arms.push(pts);
+    }
+    this.cracks.push({ arms, t: 0, life: 9 });
+    if (this.cracks.length > 5) this.cracks.shift();
+    this.paintCracks();
+  }
+
+  paintCracks() {
+    const g = this.crackCanvas.getContext('2d');
+    g.clearRect(0, 0, 1024, 576);
+    for (const c of this.cracks) {
+      const k = 1 - c.t / c.life;
+      g.lineJoin = 'round';
+      for (const pts of c.arms) for (const [w, style] of [[3.2, `rgba(0,0,0,${0.35 * k})`], [1.3, `rgba(235,248,255,${0.85 * k})`]]) {
+        g.lineWidth = w; g.strokeStyle = style;
+        g.beginPath(); pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.stroke();
+      }
+    }
+    this.crackTex.needsUpdate = true;
+    this.crackMesh.visible = this.cracks.length > 0;
+  }
+
+  // --- life ----------------------------------------------------------------------------
+
+  resize(aspect) {
+    this.aspect = aspect;
+    this.camera.aspect = aspect;
+    this.camera.updateProjectionMatrix();
+    this.buildFrame(aspect);
+    const th = Math.tan((FOV * Math.PI) / 360), h = 1.05 * th * 2;
+    this.crackMesh.scale.set(h * aspect, h, 1);
+    this.charm.position.set(Math.min(0.5, 0.66 * th * aspect), 0.98 * th * 0.965, -0.9);
+  }
+
+  setEnvironment(tex, intensity = 0.7) {
+    for (const m of Object.values(this.mats)) { m.envMap = tex; m.envMapIntensity = intensity; m.needsUpdate = true; }
+  }
+
+  setShadows(on) { this.key.castShadow = on; }
+
+  hit(side = Math.random() * TAU) { this.alarm = 1; this.crack(side); }
+
+  reset() { this.cracks.length = 0; this.paintCracks(); this.alarm = 0; }
+
+  // s: everything the instruments show, plus how the ship is moving.
+  update(dt, s) {
+    // The cabin lags behind the pilot's head as the ship is thrown around.
+    const w = this.sway, k = s.calm ? 0.35 : 1;
+    w.x = damp(w.x, clamp(-s.vx * 0.0013, -0.022, 0.022) * k, 7, dt);
+    w.y = damp(w.y, clamp(-s.vy * 0.0011, -0.016, 0.016) * k, 7, dt);
+    w.r = damp(w.r, clamp(s.vx * 0.0028, -0.035, 0.035) * k, 6, dt);
+    w.p = damp(w.p, clamp(-s.vy * 0.0018, -0.02, 0.02) * k, 6, dt);
+    const buzz = (0.00025 + 0.0011 * s.boost + 0.004 * s.shake) * k;
+    const n = (seed) => noise1(s.time * 19, seed) * buzz;
+    this.cabin.position.set(w.x + n(1), w.y + n(2) + Math.sin(s.time * 1.1) * 0.0012, n(3) + s.boost * 0.012 * k);
+    this.cabin.rotation.set(w.p + n(4), 0, w.r + n(5));
+
+    // Sunlight sweeps across the cabin as the ship rolls.
+    const c = Math.cos(-s.roll), r = Math.sin(-s.roll), d = s.sunDir;
+    this.key.position.set((d.x * c - d.y * r) * 3, (d.x * r + d.y * c) * 3 + 0.55, d.z * 3).add(this.key.target.position);
+    this.key.color.copy(s.atmos.key);
+    this.flash = damp(this.flash, 0, 5, dt);
+    this.key.intensity = (2.6 + 2.6 * s.atmos.near) * (1 + this.flash * 2.5);
+    this.fill.color.copy(s.atmos.fill).lerp(WHITE, 0.45);
+    this.fill.groundColor.copy(s.atmos.bounce).lerp(WHITE, 0.2);
+    this.fill.intensity = 1.5 + this.flash * 2;
+    this.accent.copy(s.accent);
+    this.glow.color.copy(this.accent);
+    this.alarm = damp(this.alarm, 0, 1.6, dt);
+    const siren = s.heat > 0.8 ? 0.5 + 0.5 * Math.sin(s.time * 8) : 0;
+    this.red.intensity = Math.max(this.alarm * 1.6, siren * 0.55);
+
+    const strip = this.strip.color;
+    if (this.alarm > 0.05 || s.heat > 0.8) strip.set('#ff3322').multiplyScalar(0.35 + 0.65 * Math.max(this.alarm, siren));
+    else if (s.shieldOn) strip.set('#5cc8ff');
+    else strip.copy(this.accent).multiplyScalar(0.55 + 0.35 * s.boost);
+
+    // Needles overshoot and settle like the real thing.
+    [s.heat, s.energy].forEach((v, i) => {
+      const g = this.dials[i];
+      const a = (clamp(v, 0, 1.05) - g.value) * 130 - g.vel * 13;
+      g.vel += a * dt; g.value += g.vel * dt;
+      g.needle.rotation.z = lerp(2.25, -2.25, g.value) + n(6 + i) * 6;
+    });
+
+    this.stick.x = damp(this.stick.x, clamp(s.steerX, -1, 1), 14, dt);
+    this.stick.y = damp(this.stick.y, clamp(s.steerY, -1, 1), 14, dt);
+    this.stickRig.rotation.set(-this.stick.y * 0.22, -0.2, -this.stick.x * 0.26);
+    this.throttle = damp(this.throttle, s.boost > 0.5 ? 1 : 0.35 + s.speed * 0.25, 8, dt);
+    this.throttleRig.position.z = lerp(-0.47, -0.535, this.throttle);
+    this.throttleRig.rotation.x = lerp(0.24, -0.05, this.throttle);
+
+    // The medallion is a damped pendulum driven by the ship's acceleration.
+    const p = this.swing;
+    p.vz += (-(p.z - clamp(s.vx * 0.045, -0.9, 0.9)) * 46 - p.vz * 1.9) * dt;
+    p.vx += (-(p.x - (s.boost * 0.35 + clamp(s.vy * 0.03, -0.4, 0.4))) * 46 - p.vx * 1.9) * dt;
+    p.z += p.vz * dt; p.x += p.vx * dt;
+    this.charm.rotation.set(p.x + Math.sin(s.time * 0.9) * 0.03, Math.sin(s.time * 0.5) * 0.6, p.z + Math.sin(s.time * 1.3) * 0.03);
+
+    if (this.cracks.length) {
+      const before = Math.floor(this.cracks[0].t * 5);
+      for (const x of this.cracks) x.t += dt;
+      while (this.cracks.length && this.cracks[0].t >= this.cracks[0].life) this.cracks.shift();
+      if (!this.cracks.length || Math.floor(this.cracks[0].t * 5) !== before) this.paintCracks();
+    }
+
+    // One screen repaints per frame: plenty for the eye, light on the GPU.
+    const scr = this.screens[this.turn];
+    this.turn = (this.turn + 1) % this.screens.length;
+    scr.paint(s);
+    scr.texture.needsUpdate = true;
+    this.updateLamps(s);
+    this.blink -= dt;
+    if (this.blink <= 0) {
+      this.blink = 0.25 + Math.random() * 0.5;
+      const i = (Math.random() * this.keyBase.length) | 0;
+      this.legends.setColorAt(i, TMP.copy(this.keyBase[i]).multiplyScalar(0.6 + Math.random() * 1.5));
+      this.legends.instanceColor.needsUpdate = true;
+    }
+  }
+
+  updateLamps(s) {
+    const fast = Math.sin(s.time * 16) > 0, slow = Math.sin(s.time * 6) > -0.2;
+    const on = [
+      s.heat > 0.8 ? (fast ? '#ff3b2a' : '#5a120c') : s.heat > 0.55 ? '#ffb347' : null,
+      s.threat ? (fast ? '#ff3b2a' : '#5a120c') : null,
+      s.shieldOn ? '#5cc8ff' : s.canShield ? '#8dffc0' : null,
+      s.pulseLevel ? (s.canPulse ? '#c9a2ff' : null) : null,
+      s.event && s.event !== 'uplink' ? (slow ? '#ff9a3a' : '#4a2408') : null,
+      s.event === 'uplink' ? (slow ? '#5cc8ff' : '#123048') : null,
+    ];
+    if (on.every((v, i) => v === this.lampState[i])) return;
+    this.lampState = on;
+    const g = this.lampCanvas.getContext('2d');
+    g.fillStyle = '#0c0a0b'; g.fillRect(0, 0, 768, 48);
+    g.font = '600 22px "IBM Plex Mono", monospace';
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    on.forEach((col, i) => {
+      g.fillStyle = col ?? '#1d191a';
+      g.beginPath(); g.roundRect(i * 128 + 3, 4, 122, 40, 5); g.fill();
+      g.fillStyle = col ? '#0c0608' : '#5d544e';
+      g.fillText(this.lampNames[i], i * 128 + 64, 26);
+    });
+    this.lampTex.needsUpdate = true;
   }
 }
+
+const WHITE = new Color(1, 1, 1), TMP = new Color();

@@ -295,7 +295,7 @@ export class Stars {
         varying vec3 vC;
         void main() {
           gl_Position = projectionMatrix * viewMatrix * vec4(position + cameraPosition, 1.0);
-          gl_PointSize = uPx * (2.8 + aInfo.x * 1.4);
+          gl_PointSize = uPx * (4.0 + aInfo.x * 2.0);
           // Hidden by the Sun's disc and drowned out in the glare around it.
           float up = acos(clamp(dot(normalize(position), uSunDir), -1.0, 1.0)) - uTheta;
           float dark = smoothstep(0.02, 0.35 + uTheta * 0.4, up);
@@ -307,7 +307,7 @@ export class Stars {
         varying vec3 vC;
         void main() {
           vec2 d = gl_PointCoord - 0.5;
-          gl_FragColor = vec4(vC * exp(-dot(d, d) * 15.0) * 1.2, 1.0);
+          gl_FragColor = vec4(vC * exp(-dot(d, d) * 26.0) * 1.7, 1.0);
         }
       `,
     }));

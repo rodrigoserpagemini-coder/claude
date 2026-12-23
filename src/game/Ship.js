@@ -4,7 +4,6 @@ import {
   ShaderMaterial, Shape, SphereGeometry, SRGBColorSpace, TorusGeometry, Vector2, Vector3,
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { WORLD } from '../config.js';
 import { TAU, clamp, damp, lerp } from '../core/math.js';
 
 function canvas(w, h, paint) {
@@ -77,9 +76,8 @@ export class Ship {
     this.group = new Group();
     this.model = new Group();
     this.group.add(this.model);
-    this.x = 0; this.y = 0; this.px = 0; this.py = 0; this.vx = 0; this.vy = 0;
+    this.x = 0; this.y = 0; this.vx = 0; this.vy = 0;
     this.visible = true;
-    this.agility = 1;
 
     const hullTex = canvas(1024, 512, (g, w, h) => {
       g.fillStyle = '#e9e4da'; g.fillRect(0, 0, w, h);
@@ -231,7 +229,7 @@ export class Ship {
       fin.rotateZ(-s * 0.32);
       dark.push(move(fin, x + s * 0.02, 0.1, 0));
       this.nozzles.push(new Vector3(x, 0, 0.96));
-      lamps[s < 0 ? 0 : 1].push(move(new SphereGeometry(0.02, 8, 6), s * 1.2, -0.14 + 0.08, 0.6));
+      lamps[s < 0 ? 0 : 1].push(move(new SphereGeometry(0.018, 8, 6), s * 1.19, 0.1, 0.44));
     }
     add(dark, m.dark);
     steel.push(rod(new Vector3(0, 0.08, 0.95), new Vector3(0, 0.16, 1.75), 0.009));
@@ -405,19 +403,11 @@ export class Ship {
     this.trails.renderOrder = 1039;
   }
 
-  // Steer toward a point in the corridor's cross-section.
-  // s: { tx, ty, time, heat, speed, boost, shield, blink, show, bank }
+  // s: { body, time, heat, speed, boost, shield, blink, show, step }, where
+  // body is { x, y, vx, vy } in the corridor's cross-section.
   update(dt, s) {
-    let { tx, ty } = s;
-    const r = Math.hypot(tx, ty);
-    if (r > WORLD.moveRadius) { tx *= WORLD.moveRadius / r; ty *= WORLD.moveRadius / r; }
-    this.px = this.x; this.py = this.y;
-    const k = 7.5 * this.agility;
-    this.x = damp(this.x, tx, k, dt);
-    this.y = damp(this.y, ty, k, dt);
-    const inv = 1 / Math.max(dt, 1e-4);
-    this.vx = damp(this.vx, (this.x - this.px) * inv, 24, dt);
-    this.vy = damp(this.vy, (this.y - this.py) * inv, 24, dt);
+    this.x = s.body.x; this.y = s.body.y;
+    this.vx = s.body.vx; this.vy = s.body.vy;
 
     const g = this.group;
     g.position.set(this.x, this.y + Math.sin(s.time * 2.1) * 0.03, 0);
@@ -466,7 +456,7 @@ export class Ship {
       const x = lerp(a[0], b[0], f), y = lerp(a[1], b[1], f), cc = lerp(a[2], b[2], f), sn = lerp(a[3], b[3], f);
       for (let s = 0; s < 2; s++) {
         const side = s ? 1 : -1, o = (s * N + i) * 6, w = 0.018 * (1 - i / N);
-        const wx = side * 1.2, wy = 0.02;
+        const wx = side * 1.17, wy = 0.095;
         const bx = x + wx * cc - wy * sn, by = y + wx * sn + wy * cc;
         this.trailPos[o] = bx; this.trailPos[o + 1] = by - w; this.trailPos[o + 2] = 0.72 + z;
         this.trailPos[o + 3] = bx; this.trailPos[o + 4] = by + w; this.trailPos[o + 5] = 0.72 + z;
@@ -485,7 +475,7 @@ export class Ship {
   hit() { this.bubbleU.uHit.value = 1; }
 
   reset() {
-    this.x = this.y = this.px = this.py = this.vx = this.vy = 0;
+    this.x = this.y = this.vx = this.vy = 0;
     this.group.rotation.set(0, 0, 0);
     this.history.length = 0;
     this.visible = true;
